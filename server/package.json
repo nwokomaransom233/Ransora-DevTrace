@@ -5,11 +5,16 @@
   "description": "Ransora DevTrace Level 2 Express 5 + PostgreSQL 17 REST API Server",
   "type": "module",
   "dependencies": {
-    "@ransora/shared": "*"
+    "@ransora/shared": "*",
+    "dotenv": "^18.0.10",
+    "pg": "^8.23.1"
   },
   "scripts": {
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
     "build": "npm run clean && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
   }
 }

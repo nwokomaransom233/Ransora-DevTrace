@@ -23,8 +23,16 @@
     "typecheck:client": "npm run build:shared && npm run typecheck --workspace=@ransora/client",
     "typecheck:tests": "npm run build:shared && tsc -p tests/tsconfig.json --noEmit",
     "typecheck": "npm run build:shared && npm run typecheck:shared && npm run typecheck --workspace=@ransora/server && npm run typecheck --workspace=@ransora/client && tsc -p tests/tsconfig.json --noEmit",
+    "db:preflight": "node server/db/preflight.ts",
+    "db:create": "node server/db/createDatabases.ts",
+    "db:migrate": "node server/db/migrate.ts",
+    "db:migrate:test": "node server/db/migrate.ts --target=test",
+    "db:seed": "node server/db/seeds/seedInitialData.ts",
+    "db:seed:test": "node server/db/seeds/seedInitialData.ts --target=test",
+    "db:verify": "node server/db/verifySchema.ts",
     "test:shared": "npm run build:shared && node --test \"tests/shared/*.test.ts\"",
-    "test": "npm run test:shared"
+    "test:db": "npm run build:shared && node --test --test-concurrency=1 \"tests/server/dbSafetyAndMigration.test.ts\" \"tests/server/dbLiveIntegration.test.ts\"",
+    "test": "npm run build:shared && node --test --test-concurrency=1 \"tests/shared/*.test.ts\" \"tests/server/dbSafetyAndMigration.test.ts\" \"tests/server/dbLiveIntegration.test.ts\""
   },
   "devDependencies": {
     "@types/node": "^22.13.10",
