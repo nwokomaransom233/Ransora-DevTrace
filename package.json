@@ -1,0 +1,33 @@
+{
+  "name": "ransora-devtrace-level-2",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Ransora DevTrace Level 2 — React, TypeScript, Express 5, and PostgreSQL 17 Full-Stack Engineering Tracker",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "build:shared": "npm run build --workspace=@ransora/shared",
+    "build:server": "npm run build:shared && npm run build --workspace=@ransora/server",
+    "build:client": "npm run build:shared && npm run build --workspace=@ransora/client",
+    "build": "npm run build:shared && npm run build --workspace=@ransora/server && npm run build --workspace=@ransora/client",
+    "typecheck:shared": "npm run typecheck --workspace=@ransora/shared",
+    "typecheck:server": "npm run build:shared && npm run typecheck --workspace=@ransora/server",
+    "typecheck:client": "npm run build:shared && npm run typecheck --workspace=@ransora/client",
+    "typecheck:tests": "npm run build:shared && tsc -p tests/tsconfig.json --noEmit",
+    "typecheck": "npm run build:shared && npm run typecheck:shared && npm run typecheck --workspace=@ransora/server && npm run typecheck --workspace=@ransora/client && tsc -p tests/tsconfig.json --noEmit",
+    "test:shared": "npm run build:shared && node --test \"tests/shared/*.test.ts\"",
+    "test": "npm run test:shared"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.2"
+  }
+}
