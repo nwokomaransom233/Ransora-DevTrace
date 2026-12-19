@@ -104,10 +104,10 @@ export function TaskDetailPanel({
       </dl>
 
       <div className="dialog-actions">
-        <Button variant="secondary" onClick={() => onEdit(task)}>
+        <Button variant="secondary" disabled={isUpdating} onClick={() => onEdit(task)}>
           Edit Task
         </Button>
-        <Button variant="danger" onClick={() => onDelete(task)}>
+        <Button variant="danger" disabled={isUpdating} onClick={() => onDelete(task)}>
           Delete
         </Button>
       </div>

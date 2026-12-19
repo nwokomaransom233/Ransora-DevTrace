@@ -109,4 +109,47 @@ describe('TaskFormModal — validation, submit lock & error retention', () => {
       'dueDate must be a valid calendar date in YYYY-MM-DD format.',
     );
   });
+
+  it('preserves user draft when projects receives a new array reference while open', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <TaskFormModal
+        isOpen={true}
+        mode="create"
+        projects={PROJECTS}
+        onSubmit={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const titleInput = screen.getByLabelText(/Task Title/i);
+    const descriptionInput = screen.getByLabelText(/Description/i);
+    await user.type(titleInput, 'Draft survives refresh');
+    await user.type(descriptionInput, 'Do not reset me');
+
+    rerender(
+      <TaskFormModal
+        isOpen={true}
+        mode="create"
+        projects={[
+          ...PROJECTS,
+          {
+            id: 2,
+            name: 'Newly Refreshed Project',
+            description: '',
+            status: 'active',
+            taskCount: 0,
+            completedTaskCount: 0,
+            createdAt: '2026-12-16T10:00:00.000Z',
+            updatedAt: '2026-12-16T10:00:00.000Z',
+          },
+        ]}
+        onSubmit={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(titleInput).toHaveValue('Draft survives refresh');
+    expect(descriptionInput).toHaveValue('Do not reset me');
+  });
 });

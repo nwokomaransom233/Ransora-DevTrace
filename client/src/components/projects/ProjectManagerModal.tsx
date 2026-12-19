@@ -17,11 +17,13 @@ export interface ProjectManagerModalProps {
   readonly projects: readonly Project[];
   readonly isSubmitting?: boolean;
   readonly deletingProjectId?: number | null;
+  readonly isBusyOverlayOpen?: boolean;
   readonly serverError?: { message: string; details?: readonly string[] } | null;
+  readonly onClearServerError?: () => void;
   readonly onSaveProject: (
     payload: SanitizedProjectPayload,
     editingProjectId: number | null,
-  ) => void | Promise<void>;
+  ) => boolean | void | Promise<boolean | void>;
   readonly onDeleteProject: (project: Project) => void;
   readonly onFilterByProject: (projectId: number) => void;
   readonly onClose: () => void;
@@ -42,7 +44,9 @@ export function ProjectManagerModal({
   projects,
   isSubmitting = false,
   deletingProjectId = null,
+  isBusyOverlayOpen = false,
   serverError = null,
+  onClearServerError,
   onSaveProject,
   onDeleteProject,
   onFilterByProject,
@@ -60,7 +64,21 @@ export function ProjectManagerModal({
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (
+      editingProject &&
+      !projects.some((project) => project.id === editingProject.id)
+    ) {
+      setEditingProject(null);
+      setDraft(EMPTY_DRAFT);
+      setValidationErrors([]);
+    }
+  }, [editingProject, projects]);
+
   const handleStartEdit = (project: Project): void => {
+    if (isSubmitting || deletingProjectId !== null) {
+      return;
+    }
     setEditingProject(project);
     setDraft({
       name: project.name,
@@ -68,15 +86,17 @@ export function ProjectManagerModal({
       status: project.status,
     });
     setValidationErrors([]);
+    onClearServerError?.();
   };
 
   const handleCancelEdit = (): void => {
     setEditingProject(null);
     setDraft(EMPTY_DRAFT);
     setValidationErrors([]);
+    onClearServerError?.();
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     if (isSubmitting) {
       return;
@@ -85,12 +105,24 @@ export function ProjectManagerModal({
     const validation = validateCreateProject(draft);
     if (!validation.valid) {
       setValidationErrors([...validation.errors]);
+      onClearServerError?.();
       return;
     }
 
     setValidationErrors([]);
-    void onSaveProject(validation.value, editingProject ? editingProject.id : null);
+    const result = await onSaveProject(
+      validation.value,
+      editingProject ? editingProject.id : null,
+    );
+
+    if (result === true) {
+      setEditingProject(null);
+      setDraft(EMPTY_DRAFT);
+      setValidationErrors([]);
+    }
   };
+
+  const isModalBusy = isSubmitting || deletingProjectId !== null || isBusyOverlayOpen;
 
   return (
     <ModalDialog
@@ -98,16 +130,21 @@ export function ProjectManagerModal({
       title="Manage Projects"
       titleId="project-manager-dialog-title"
       size="wide"
-      isBusy={isSubmitting || deletingProjectId !== null}
+      isBusy={isModalBusy}
       onRequestClose={onClose}
     >
-      <form onSubmit={handleSubmit} noValidate>
+      <form onSubmit={(event) => void handleSubmit(event)} noValidate>
         <div className="section-header">
           <h3 className="section-title">
             {editingProject ? `Edit "${editingProject.name}"` : 'New Project'}
           </h3>
           {editingProject ? (
-            <Button size="sm" variant="ghost" onClick={handleCancelEdit}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={isSubmitting || deletingProjectId !== null}
+              onClick={handleCancelEdit}
+            >
               Cancel Edit
             </Button>
           ) : null}
@@ -164,6 +201,7 @@ export function ProjectManagerModal({
                 key={project.id}
                 project={project}
                 isDeleting={deletingProjectId === project.id}
+                isBusy={isSubmitting || deletingProjectId !== null}
                 onFilterByProject={(projectId) => {
                   onFilterByProject(projectId);
                   onClose();

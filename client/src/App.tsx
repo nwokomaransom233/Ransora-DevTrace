@@ -1,22 +1,28 @@
-import { useCallback, useMemo, useState } from 'react';
-import type { Project, Task, TaskSummary } from '@ransora/shared';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  TASK_STATUS_LABELS,
+  type Project,
+  type SanitizedProjectPayload,
+  type SanitizedTaskPayload,
+  type Task,
+  type TaskFilterParams,
+  type TaskStatus,
+} from '@ransora/shared';
 
-import { ConfirmDialog } from './components/feedback/ConfirmDialog';
+import {
+  ConfirmDialog,
+  type DeleteTarget,
+  getDeleteDialogCopy,
+} from './components/feedback/ConfirmDialog';
 import { ErrorPanel } from './components/feedback/ErrorPanel';
 import { LoadingOverlay } from './components/feedback/LoadingOverlay';
-import {
-  type NotificationItem,
-  NotificationStack,
-} from './components/feedback/NotificationStack';
+import { NotificationStack } from './components/feedback/NotificationStack';
 import { AppShell } from './components/layout/AppShell';
 import {
   Sidebar,
   type SidebarStatusFilter,
 } from './components/layout/Sidebar';
-import {
-  type ApiConnectionBadgeState,
-  Topbar,
-} from './components/layout/Topbar';
+import { Topbar } from './components/layout/Topbar';
 import { ProjectManagerModal } from './components/projects/ProjectManagerModal';
 import { TaskDetailPanel } from './components/tasks/TaskDetailPanel';
 import {
@@ -26,14 +32,12 @@ import {
 import { TaskFormModal } from './components/tasks/TaskFormModal';
 import { TaskList } from './components/tasks/TaskList';
 import { TaskSummaryGrid } from './components/tasks/TaskSummaryGrid';
-
-const EMPTY_SUMMARY: TaskSummary = {
-  total: 0,
-  todo: 0,
-  inProgress: 0,
-  inReview: 0,
-  done: 0,
-};
+import { normalizeHookError } from './hooks/hookErrors';
+import { useHealth } from './hooks/useHealth';
+import { useLoadingCounter } from './hooks/useLoadingCounter';
+import { useNotifications } from './hooks/useNotifications';
+import { useProjects } from './hooks/useProjects';
+import { useTasks } from './hooks/useTasks';
 
 const INITIAL_FILTERS: TaskFilterState = {
   search: '',
@@ -42,84 +46,428 @@ const INITIAL_FILTERS: TaskFilterState = {
   projectId: null,
 };
 
-export interface AppWorkspaceProps {
-  readonly initialProjects?: readonly Project[];
-  readonly initialTasks?: readonly Task[];
-  readonly initialSummary?: TaskSummary;
-  readonly initialApiStatus?: ApiConnectionBadgeState;
-  readonly initialError?: string | null;
+interface TaskModalState {
+  readonly isOpen: boolean;
+  readonly mode: 'create' | 'edit';
+  readonly task: Task | null;
 }
 
 /**
- * Declarative React root component for Phase 5.
- * Contains zero hardcoded production task/project arrays and zero imperative
- * DOM manipulation. Phase 6 will wire live Express + PostgreSQL API hooks.
+ * Live React workspace coordinating health, relational projects, server-side
+ * filtered tasks (with debounced search inside useTasks), global SQL summary,
+ * reference-counted full-screen sync overlay, notifications, and modals.
  */
-export function App({
-  initialProjects = [],
-  initialTasks = [],
-  initialSummary = EMPTY_SUMMARY,
-  initialApiStatus = 'idle',
-  initialError = null,
-}: AppWorkspaceProps) {
-  const [projects] = useState<readonly Project[]>(initialProjects);
-  const [tasks] = useState<readonly Task[]>(initialTasks);
-  const [summary] = useState<TaskSummary>(initialSummary);
-  const [apiStatus] = useState<ApiConnectionBadgeState>(initialApiStatus);
-  const [loadError, setLoadError] = useState<string | null>(initialError);
+export function App() {
+  const { isLoading: isManualSyncing, runWithLoading } = useLoadingCounter();
+  const {
+    notifications,
+    notifyInfo,
+    notifySuccess,
+    notifyError,
+    dismissNotification,
+  } = useNotifications();
 
-  const [isLoading] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [filters, setFilters] = useState<TaskFilterState>(INITIAL_FILTERS);
-  const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
-
   const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
-  const [taskModalState, setTaskModalState] = useState<{
-    isOpen: boolean;
-    mode: 'create' | 'edit';
-    task: Task | null;
-  }>({ isOpen: false, mode: 'create', task: null });
+  const [taskModalState, setTaskModalState] = useState<TaskModalState>({
+    isOpen: false,
+    mode: 'create',
+    task: null,
+  });
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [hasCompletedInitialLoad, setHasCompletedInitialLoad] = useState(false);
 
-  const [deleteTargetTask, setDeleteTargetTask] = useState<Task | null>(null);
-  const [notifications, setNotifications] = useState<readonly NotificationItem[]>([]);
+  const sawInitialBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const lastLoadErrorSignatureRef = useRef<string | null>(null);
+  const lastDetailErrorRef = useRef<string | null>(null);
 
-  const pushInfoNotification = useCallback((message: string) => {
-    setNotifications((prev) => [
-      ...prev.slice(-3),
-      {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        tone: 'info',
-        message,
-      },
-    ]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
-  const visibleTasks = useMemo(() => {
-    const query = filters.search.trim().toLowerCase();
-    return tasks.filter((task) => {
-      if (filters.status && task.status !== filters.status) {
-        return false;
+  const taskApiFilters = useMemo<TaskFilterParams>(
+    () => ({
+      ...(filters.status !== '' ? { status: filters.status } : {}),
+      ...(filters.priority !== '' ? { priority: filters.priority } : {}),
+      ...(filters.projectId !== null ? { projectId: filters.projectId } : {}),
+      ...(filters.search !== '' ? { search: filters.search } : {}),
+    }),
+    [filters.status, filters.priority, filters.projectId, filters.search],
+  );
+
+  const {
+    apiStatus,
+    isChecking: isCheckingHealth,
+    error: healthError,
+    refresh: refreshHealth,
+  } = useHealth();
+
+  const {
+    projects,
+    isLoading: isLoadingProjects,
+    isMutating: isProjectMutating,
+    deletingProjectId,
+    error: projectsError,
+    mutationError: projectMutationError,
+    clearMutationError: clearProjectMutationError,
+    refresh: refreshProjects,
+    createProject,
+    replaceProject,
+    deleteProject,
+  } = useProjects();
+
+  const {
+    tasks,
+    summary,
+    selectedTask,
+    isLoadingTasks,
+    isLoadingSummary,
+    isMutating: isTaskMutating,
+    updatingTaskIds,
+    error: tasksError,
+    summaryError,
+    detailError,
+    mutationError: taskMutationError,
+    clearMutationError: clearTaskMutationError,
+    refreshTasks,
+    refreshSummary,
+    selectTaskById,
+    clearSelectedTask,
+    createTask,
+    replaceTask,
+    updateTaskStatus,
+    deleteTask,
+  } = useTasks({ filters: taskApiFilters });
+
+  const isAnyInitialRequestActive =
+    isCheckingHealth || isLoadingProjects || isLoadingTasks || isLoadingSummary;
+
+  const hasInitialOutcome =
+    apiStatus !== 'idle' ||
+    projects.length > 0 ||
+    tasks.length > 0 ||
+    summary.total > 0 ||
+    healthError !== null ||
+    projectsError !== null ||
+    tasksError !== null ||
+    summaryError !== null;
+
+  useEffect(() => {
+    if (hasCompletedInitialLoad) {
+      return;
+    }
+
+    if (isAnyInitialRequestActive) {
+      sawInitialBusyRef.current = true;
+      return;
+    }
+
+    if (sawInitialBusyRef.current || hasInitialOutcome) {
+      setHasCompletedInitialLoad(true);
+    }
+  }, [hasCompletedInitialLoad, hasInitialOutcome, isAnyInitialRequestActive]);
+
+  const isOverlayLoading = !hasCompletedInitialLoad || isManualSyncing;
+
+  const primaryLoadError =
+    tasksError ?? projectsError ?? summaryError ?? healthError;
+
+  useEffect(() => {
+    if (!hasCompletedInitialLoad) {
+      return;
+    }
+
+    if (!primaryLoadError) {
+      lastLoadErrorSignatureRef.current = null;
+      return;
+    }
+
+    const signature = `${primaryLoadError.code}:${primaryLoadError.message}`;
+    if (lastLoadErrorSignatureRef.current !== signature) {
+      lastLoadErrorSignatureRef.current = signature;
+      notifyError(primaryLoadError.message);
+    }
+  }, [hasCompletedInitialLoad, notifyError, primaryLoadError]);
+
+  useEffect(() => {
+    if (!detailError) {
+      lastDetailErrorRef.current = null;
+      return;
+    }
+
+    const signature = `${detailError.code}:${detailError.message}`;
+    if (lastDetailErrorRef.current !== signature) {
+      lastDetailErrorRef.current = signature;
+      notifyError(detailError.message);
+    }
+  }, [detailError, notifyError]);
+
+  const handleRefreshAll = useCallback(async (): Promise<void> => {
+    lastLoadErrorSignatureRef.current = null;
+    await runWithLoading(async () => {
+      const selectedId = selectedTask?.id ?? null;
+      const operations: Promise<unknown>[] = [
+        refreshHealth(),
+        refreshProjects(),
+        refreshTasks(),
+        refreshSummary(),
+      ];
+      if (selectedId !== null) {
+        operations.push(selectTaskById(selectedId));
       }
-      if (filters.priority && task.priority !== filters.priority) {
-        return false;
+
+      const results = await Promise.all(operations);
+      if (!mountedRef.current) {
+        return;
       }
-      if (filters.projectId !== null && task.projectId !== filters.projectId) {
-        return false;
+
+      const allSucceeded = results.every((result) => result !== null);
+      if (allSucceeded) {
+        notifySuccess('Workspace synced with PostgreSQL.');
       }
-      if (query) {
-        const haystack =
-          `${task.title} ${task.description} ${task.projectName} ${task.assignee}`.toLowerCase();
-        if (!haystack.includes(query)) {
-          return false;
+    });
+  }, [
+    notifySuccess,
+    refreshHealth,
+    refreshProjects,
+    refreshSummary,
+    refreshTasks,
+    runWithLoading,
+    selectTaskById,
+    selectedTask,
+  ]);
+
+  const handleOpenCreateTask = useCallback(() => {
+    clearTaskMutationError();
+    setTaskModalState({ isOpen: true, mode: 'create', task: null });
+  }, [clearTaskMutationError]);
+
+  const handleOpenEditTask = useCallback(
+    (task: Task) => {
+      clearTaskMutationError();
+      setTaskModalState({ isOpen: true, mode: 'edit', task });
+    },
+    [clearTaskMutationError],
+  );
+
+  const handleCloseTaskModal = useCallback(() => {
+    clearTaskMutationError();
+    setTaskModalState({ isOpen: false, mode: 'create', task: null });
+  }, [clearTaskMutationError]);
+
+  const handleOpenProjectModal = useCallback(() => {
+    clearProjectMutationError();
+    setIsProjectModalOpen(true);
+  }, [clearProjectMutationError]);
+
+  const handleCloseProjectModal = useCallback(() => {
+    clearProjectMutationError();
+    setIsProjectModalOpen(false);
+  }, [clearProjectMutationError]);
+
+  const handleSelectTask = useCallback(
+    (task: Task) => {
+      void selectTaskById(task.id);
+    },
+    [selectTaskById],
+  );
+
+  const handleTaskSubmit = useCallback(
+    async (payload: SanitizedTaskPayload): Promise<void> => {
+      try {
+        if (taskModalState.mode === 'edit' && taskModalState.task) {
+          const updated = await replaceTask(taskModalState.task.id, payload);
+          setTaskModalState({ isOpen: false, mode: 'create', task: null });
+          clearTaskMutationError();
+          void refreshProjects();
+          notifySuccess(`Updated task "${updated.title}".`);
+        } else {
+          const created = await createTask(payload);
+          setTaskModalState({ isOpen: false, mode: 'create', task: null });
+          clearTaskMutationError();
+          void refreshProjects();
+          notifySuccess(`Created task "${created.title}".`);
+        }
+      } catch (err) {
+        const safe = normalizeHookError(err, 'Unable to save task.');
+        notifyError(safe.message);
+        if (safe.code === 'TASK_NOT_FOUND' || safe.code === 'PROJECT_NOT_FOUND') {
+          void refreshProjects();
+          void refreshTasks();
+          void refreshSummary();
         }
       }
-      return true;
-    });
-  }, [tasks, filters]);
+    },
+    [
+      clearTaskMutationError,
+      createTask,
+      notifyError,
+      notifySuccess,
+      refreshProjects,
+      refreshSummary,
+      refreshTasks,
+      replaceTask,
+      taskModalState,
+    ],
+  );
 
-  const selectedTask = useMemo(
-    () => tasks.find((task) => task.id === selectedTaskId) ?? null,
-    [tasks, selectedTaskId],
+  const handleQuickStatusChange = useCallback(
+    async (task: Task, nextStatus: TaskStatus): Promise<void> => {
+      try {
+        const updated = await updateTaskStatus(task.id, nextStatus);
+        void refreshProjects();
+        notifySuccess(
+          `Moved "${updated.title}" to ${TASK_STATUS_LABELS[updated.status]}.`,
+        );
+      } catch (err) {
+        const safe = normalizeHookError(err, 'Unable to update task status.');
+        notifyError(safe.message);
+        if (safe.code === 'TASK_NOT_FOUND') {
+          void refreshTasks();
+          void refreshSummary();
+          void refreshProjects();
+        }
+      }
+    },
+    [
+      notifyError,
+      notifySuccess,
+      refreshProjects,
+      refreshSummary,
+      refreshTasks,
+      updateTaskStatus,
+    ],
+  );
+
+  const handleSaveProject = useCallback(
+    async (
+      payload: SanitizedProjectPayload,
+      editingProjectId: number | null,
+    ): Promise<boolean> => {
+      try {
+        if (editingProjectId !== null) {
+          const updated = await replaceProject(editingProjectId, payload);
+          clearProjectMutationError();
+          void refreshTasks();
+          notifySuccess(`Updated project "${updated.name}".`);
+        } else {
+          const created = await createProject(payload);
+          clearProjectMutationError();
+          notifySuccess(`Created project "${created.name}".`);
+        }
+        return true;
+      } catch (err) {
+        const safe = normalizeHookError(err, 'Unable to save project.');
+        notifyError(safe.message);
+        if (safe.code === 'PROJECT_NOT_FOUND') {
+          void refreshProjects();
+        }
+        return false;
+      }
+    },
+    [
+      clearProjectMutationError,
+      createProject,
+      notifyError,
+      notifySuccess,
+      refreshProjects,
+      refreshTasks,
+      replaceProject,
+    ],
+  );
+
+  const handleRequestDeleteTask = useCallback(
+    (task: Task) => {
+      clearTaskMutationError();
+      setDeleteError(null);
+      setDeleteTarget({ kind: 'task', task });
+    },
+    [clearTaskMutationError],
+  );
+
+  const handleRequestDeleteProject = useCallback(
+    (project: Project) => {
+      clearProjectMutationError();
+      setDeleteError(null);
+      setDeleteTarget({ kind: 'project', project });
+    },
+    [clearProjectMutationError],
+  );
+
+  const handleCancelDelete = useCallback(() => {
+    setDeleteError(null);
+    setDeleteTarget(null);
+  }, []);
+
+  const handleConfirmDelete = useCallback(async (): Promise<void> => {
+    if (!deleteTarget) {
+      return;
+    }
+
+    if (deleteTarget.kind === 'task') {
+      const targetTask = deleteTarget.task;
+      try {
+        await deleteTask(targetTask.id);
+        setDeleteError(null);
+        setDeleteTarget(null);
+        void refreshProjects();
+        notifySuccess(`Deleted task "${targetTask.title}".`);
+      } catch (err) {
+        const safe = normalizeHookError(err, 'Unable to delete task.');
+        setDeleteError(safe.message);
+        notifyError(safe.message);
+        if (safe.code === 'TASK_NOT_FOUND') {
+          void refreshTasks();
+          void refreshSummary();
+          void refreshProjects();
+        }
+      }
+      return;
+    }
+
+    const targetProject = deleteTarget.project;
+    try {
+      await deleteProject(targetProject.id);
+      setDeleteError(null);
+      setDeleteTarget(null);
+      setFilters((prev) =>
+        prev.projectId === targetProject.id ? { ...prev, projectId: null } : prev,
+      );
+      notifySuccess(`Deleted project "${targetProject.name}".`);
+    } catch (err) {
+      const safe = normalizeHookError(err, 'Unable to delete project.');
+      setDeleteError(safe.message);
+      notifyError(safe.message);
+      if (safe.code === 'PROJECT_HAS_TASKS' || safe.code === 'PROJECT_NOT_FOUND') {
+        void refreshProjects();
+      }
+    }
+  }, [
+    deleteProject,
+    deleteTarget,
+    deleteTask,
+    notifyError,
+    notifySuccess,
+    refreshProjects,
+    refreshSummary,
+    refreshTasks,
+  ]);
+
+  const handleFilterByProject = useCallback(
+    (projectId: number) => {
+      const target = projects.find((project) => project.id === projectId);
+      setFilters((prev) => ({ ...prev, projectId }));
+      if (target) {
+        notifyInfo(`Filtered tasks by "${target.name}".`);
+      }
+    },
+    [notifyInfo, projects],
   );
 
   const hasActiveFilters =
@@ -129,10 +477,28 @@ export function App({
     filters.projectId !== null;
 
   const sidebarStatus: SidebarStatusFilter = filters.status || 'all';
+  const deleteCopy = getDeleteDialogCopy(deleteTarget);
+
+  const isConfirmDeleting =
+    deleteTarget?.kind === 'task'
+      ? updatingTaskIds.has(deleteTarget.task.id)
+      : deleteTarget?.kind === 'project'
+        ? deletingProjectId === deleteTarget.project.id
+        : false;
+
+  const partialError = !tasksError
+    ? (projectsError ?? summaryError ?? healthError)
+    : null;
+
+  const partialErrorTitle = projectsError
+    ? 'Unable to load projects'
+    : summaryError
+      ? 'Unable to load dashboard summary'
+      : 'API connectivity warning';
 
   return (
     <>
-      <LoadingOverlay isLoading={isLoading} />
+      <LoadingOverlay isLoading={isOverlayLoading} />
 
       <AppShell
         sidebar={
@@ -151,7 +517,7 @@ export function App({
             onSelectProject={(projectId) =>
               setFilters((prev) => ({ ...prev, projectId }))
             }
-            onManageProjects={() => setIsProjectModalOpen(true)}
+            onManageProjects={handleOpenProjectModal}
             onCloseDrawer={() => setIsSidebarOpen(false)}
           />
         }
@@ -159,18 +525,11 @@ export function App({
           <Topbar
             apiStatus={apiStatus}
             isSidebarOpen={isSidebarOpen}
-            isRefreshing={isLoading}
+            isRefreshing={isOverlayLoading}
             onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
-            onRefresh={() => {
-              setLoadError(null);
-              pushInfoNotification(
-                'API sync will connect to Express + PostgreSQL in Phase 6.',
-              );
-            }}
-            onOpenProjects={() => setIsProjectModalOpen(true)}
-            onCreateTask={() =>
-              setTaskModalState({ isOpen: true, mode: 'create', task: null })
-            }
+            onRefresh={() => void handleRefreshAll()}
+            onOpenProjects={handleOpenProjectModal}
+            onCreateTask={handleOpenCreateTask}
           />
         }
       >
@@ -183,46 +542,49 @@ export function App({
           onReset={() => setFilters(INITIAL_FILTERS)}
         />
 
-        {loadError ? (
+        {partialError ? (
           <ErrorPanel
-            message={loadError}
-            onRetry={() => setLoadError(null)}
+            title={partialErrorTitle}
+            message={partialError.message}
+            details={partialError.details}
+            onRetry={() => void handleRefreshAll()}
+          />
+        ) : null}
+
+        {tasksError ? (
+          <ErrorPanel
+            title="Unable to load tasks"
+            message={tasksError.message}
+            details={tasksError.details}
+            onRetry={() => void handleRefreshAll()}
           />
         ) : (
           <div className={`content-layout ${selectedTask ? 'has-detail' : ''}`.trim()}>
             <TaskList
-              tasks={visibleTasks}
-              selectedTaskId={selectedTaskId}
+              tasks={tasks}
+              selectedTaskId={selectedTask?.id ?? null}
+              updatingTaskIds={updatingTaskIds}
               hasActiveFilters={hasActiveFilters}
-              onSelectTask={(task) => setSelectedTaskId(task.id)}
-              onEditTask={(task) =>
-                setTaskModalState({ isOpen: true, mode: 'edit', task })
+              onSelectTask={handleSelectTask}
+              onEditTask={handleOpenEditTask}
+              onDeleteTask={handleRequestDeleteTask}
+              onQuickStatusChange={(task, nextStatus) =>
+                void handleQuickStatusChange(task, nextStatus)
               }
-              onDeleteTask={(task) => setDeleteTargetTask(task)}
-              onQuickStatusChange={(_task, _nextStatus) => {
-                pushInfoNotification(
-                  'Inline status PATCH will connect to Express + PostgreSQL in Phase 6.',
-                );
-              }}
               onResetFilters={() => setFilters(INITIAL_FILTERS)}
-              onCreateTask={() =>
-                setTaskModalState({ isOpen: true, mode: 'create', task: null })
-              }
+              onCreateTask={handleOpenCreateTask}
             />
 
             {selectedTask ? (
               <TaskDetailPanel
                 task={selectedTask}
-                onClose={() => setSelectedTaskId(null)}
-                onEdit={(task) =>
-                  setTaskModalState({ isOpen: true, mode: 'edit', task })
+                isUpdating={updatingTaskIds.has(selectedTask.id)}
+                onClose={clearSelectedTask}
+                onEdit={handleOpenEditTask}
+                onDelete={handleRequestDeleteTask}
+                onQuickStatusChange={(task, nextStatus) =>
+                  void handleQuickStatusChange(task, nextStatus)
                 }
-                onDelete={(task) => setDeleteTargetTask(task)}
-                onQuickStatusChange={(_task, _nextStatus) => {
-                  pushInfoNotification(
-                    'Inline status PATCH will connect to Express + PostgreSQL in Phase 6.',
-                  );
-                }}
               />
             ) : null}
           </div>
@@ -234,60 +596,43 @@ export function App({
         mode={taskModalState.mode}
         initialTask={taskModalState.task}
         projects={projects}
-        onSubmit={() => {
-          setTaskModalState({ isOpen: false, mode: 'create', task: null });
-          pushInfoNotification(
-            'Task persistence via POST/PUT /api/tasks will connect in Phase 6.',
-          );
-        }}
-        onClose={() =>
-          setTaskModalState({ isOpen: false, mode: 'create', task: null })
-        }
+        isSubmitting={isTaskMutating}
+        serverError={taskMutationError}
+        onSubmit={handleTaskSubmit}
+        onClose={handleCloseTaskModal}
       />
 
       <ProjectManagerModal
         isOpen={isProjectModalOpen}
         projects={projects}
-        onSaveProject={() => {
-          pushInfoNotification(
-            'Project persistence via /api/projects will connect in Phase 6.',
-          );
-        }}
-        onDeleteProject={() => {
-          pushInfoNotification(
-            'Project deletion via DELETE /api/projects/:id will connect in Phase 6.',
-          );
-        }}
-        onFilterByProject={(projectId) =>
-          setFilters((prev) => ({ ...prev, projectId }))
-        }
-        onClose={() => setIsProjectModalOpen(false)}
+        isSubmitting={isProjectMutating}
+        deletingProjectId={deletingProjectId}
+        isBusyOverlayOpen={deleteTarget !== null}
+        serverError={projectMutationError}
+        onClearServerError={clearProjectMutationError}
+        onSaveProject={handleSaveProject}
+        onDeleteProject={handleRequestDeleteProject}
+        onFilterByProject={handleFilterByProject}
+        onClose={handleCloseProjectModal}
       />
 
       <ConfirmDialog
-        isOpen={deleteTargetTask !== null}
-        title="Delete Task"
-        message={
-          deleteTargetTask
-            ? `Are you sure you want to permanently delete "${deleteTargetTask.title}"?`
-            : ''
-        }
-        onConfirm={() => {
-          setDeleteTargetTask(null);
-          pushInfoNotification(
-            'Task deletion via DELETE /api/tasks/:id will connect in Phase 6.',
-          );
-        }}
-        onCancel={() => setDeleteTargetTask(null)}
+        isOpen={deleteTarget !== null}
+        title={deleteCopy.title}
+        message={deleteCopy.message}
+        confirmLabel={deleteCopy.confirmLabel}
+        isConfirming={isConfirmDeleting}
+        errorMessage={deleteError}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={handleCancelDelete}
       />
 
       <NotificationStack
         notifications={notifications}
-        onDismiss={(id) =>
-          setNotifications((prev) => prev.filter((item) => item.id !== id))
-        }
+        onDismiss={dismissNotification}
       />
     </>
   );
 }
+
 export default App;

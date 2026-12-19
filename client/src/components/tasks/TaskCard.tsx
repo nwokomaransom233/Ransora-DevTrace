@@ -108,6 +108,7 @@ export function TaskCard({
           <Button
             size="sm"
             variant="secondary"
+            disabled={isStatusUpdating}
             onClick={() => onEdit(task)}
           >
             Edit
@@ -115,6 +116,7 @@ export function TaskCard({
           <Button
             size="sm"
             variant="danger"
+            disabled={isStatusUpdating}
             onClick={() => onDelete(task)}
           >
             Delete

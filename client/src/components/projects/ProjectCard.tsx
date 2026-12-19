@@ -6,6 +6,7 @@ import { Button } from '../common/Button';
 export interface ProjectCardProps {
   readonly project: Project;
   readonly isDeleting?: boolean;
+  readonly isBusy?: boolean;
   readonly onFilterByProject: (projectId: number) => void;
   readonly onEdit: (project: Project) => void;
   readonly onDelete: (project: Project) => void;
@@ -18,6 +19,7 @@ export interface ProjectCardProps {
 export function ProjectCard({
   project,
   isDeleting = false,
+  isBusy = false,
   onFilterByProject,
   onEdit,
   onDelete,
@@ -52,6 +54,7 @@ export function ProjectCard({
         <Button
           size="sm"
           variant="secondary"
+          disabled={isBusy}
           onClick={() => onEdit(project)}
         >
           Edit
@@ -59,7 +62,7 @@ export function ProjectCard({
         <Button
           size="sm"
           variant="danger"
-          disabled={isDeleting || project.taskCount > 0}
+          disabled={isBusy || isDeleting || project.taskCount > 0}
           title={
             project.taskCount > 0
               ? 'Reassign or delete associated tasks before deleting this project.'

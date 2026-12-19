@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_TASK_PRIORITY,
   DEFAULT_TASK_STATUS,
@@ -91,12 +91,46 @@ export function TaskFormModal({
   );
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
 
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+
+  const initialTaskRef = useRef(initialTask);
+  initialTaskRef.current = initialTask;
+
+  const lastSessionKeyRef = useRef<string | null>(null);
+  const initialTaskId = initialTask?.id ?? null;
+
   useEffect(() => {
-    if (isOpen) {
-      setDraft(buildInitialDraft(mode, initialTask, projects));
+    if (!isOpen) {
+      lastSessionKeyRef.current = null;
+      return;
+    }
+
+    const sessionKey = `${mode}:${initialTaskId ?? 'new'}`;
+    if (lastSessionKeyRef.current !== sessionKey) {
+      lastSessionKeyRef.current = sessionKey;
+      setDraft(buildInitialDraft(mode, initialTaskRef.current, projectsRef.current));
       setValidationErrors([]);
     }
-  }, [isOpen, mode, initialTask, projects]);
+  }, [isOpen, mode, initialTaskId]);
+
+  useEffect(() => {
+    if (!isOpen || mode !== 'create' || projects.length === 0) {
+      return;
+    }
+
+    const firstProjectId = projects[0] ? String(projects[0].id) : '';
+    if (!firstProjectId) {
+      return;
+    }
+
+    setDraft((prev) => {
+      if (prev.projectId !== '') {
+        return prev;
+      }
+      return { ...prev, projectId: firstProjectId };
+    });
+  }, [isOpen, mode, projects]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
