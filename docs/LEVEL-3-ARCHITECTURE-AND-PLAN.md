@@ -7,7 +7,7 @@
   - **Task 1:** Build a Full-Stack Application (Auth, DB, Frontend/Backend Integration, Authorization/Access Control, Deployment, Performance Optimisation)
   - **Task 2:** WebSockets for Real-Time Communication (Socket.IO, Bidirectional Updates, User-Specific Notifications, Connection/Event Management, Socket Auth/Authorization)
   - **Excluded:** Task 3 (GraphQL API Development) — **zero GraphQL** dependencies or endpoints.
-- **Status:** Initialization & Planning Gate (awaiting explicit approval before Phase 1 implementation).
+- **Status:** Architecture Approved — **Phase 1 Active** (Monorepo, Shared Contracts, Isolation Guards & Test Foundation)
 
 ---
 
@@ -20,7 +20,7 @@ To meet Level 3's **multi-user full-stack** and **Socket.IO real-time** demands 
 1. **Retain & Hard-Isolate:** Keep the `shared` / `server` / `client` npm workspace layout, strict `tsconfig.base.json`, `@ransora/shared` contracts + single-pass validators, `'done'` ↔ `'Completed'` UI label contract, UTC `DATE` OID 1082 handling, and SQL-first transactional migrations mirrored by Prisma 7.x (`prisma validate` / `prisma generate` only). Upgrade DB safety guards so `ransora_devtrace` and `ransora_devtrace_test` are explicitly blacklisted.
 2. **Extend Domain for Multi-User Collaboration & RBAC:** Move from anonymous single-workspace tables (`projects`, `tasks`) to a relational **Users + Refresh Tokens + Project Memberships + Notifications** model supporting both strict access control (`401`/`403`) and real-time multi-user team collaboration.
 3. **Integrate Socket.IO Alongside Express 5 on One `http.Server`:** Keep REST endpoints as the durable, validated persistence boundary for CRUD mutations; pair them with an authenticated Socket.IO server attached to the shared HTTP server that broadcasts domain changes to authorized `project:<id>` / `user:<id>` rooms and handles low-latency bidirectional collaboration events (live presence, editing indicators, room subscriptions, acknowledgment pings).
-4. **Resolve Level 2 Technical Debt Upfront:** Add task pagination (`limit`/`offset`), `pg_trgm` GIN search indexes, rate limiting, structured request logging (`pino-http`), client URL routing (`react-router-dom`), route-level code splitting (`React.lazy`), HTTP compression/caching headers, and production containerization.
+4. **Resolve Level 2 Technical Debt Upfront:** Add task pagination (`limit`/`offset`), PostgreSQL built-in full-text search with `GIN` indexing, rate limiting, structured request logging (`pino-http`), client URL routing (`react-router-dom`), route-level code splitting (`React.lazy`), HTTP compression/caching headers, and single-origin production containerization.
 
 ---
 
@@ -82,19 +82,19 @@ flowchart TB
 Keeping SQL migrations in `server/db/migrations/` authoritative and mirroring them in `server/prisma/schema.prisma`:
 
 1. **`users` (`001_create_users.sql`):**
-   - `id` (Identity PK), `name VARCHAR(80)` (`char_length(btrim(name)) BETWEEN 2 AND 80`), `email VARCHAR(255)` (`uq_users_email_lower` on `LOWER(email)`), `password_hash TEXT` (scrypt/argon2 hash; never returned by repositories/DTOs), `role VARCHAR(20)` (`'admin' | 'member'`, default `'member'`), `is_active BOOLEAN NOT NULL DEFAULT TRUE`, `created_at`, `updated_at`.
+   - `id` (Identity PK), `name VARCHAR(80)` (`char_length(btrim(name)) BETWEEN 2 AND 80`), `email VARCHAR(255)` (`uq_users_email_lower` on `LOWER(email)`), `password_hash TEXT` (Node.js built-in `crypto.scrypt` with per-user random salt and strong cost parameters; never returned by repositories/DTOs), `role VARCHAR(20)` (`'admin' | 'member'`, default `'member'`), `is_active BOOLEAN NOT NULL DEFAULT TRUE`, `created_at`, `updated_at`.
 2. **`refresh_tokens` (`002_create_refresh_tokens.sql`):**
    - `id` (Identity PK), `user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE`, `token_hash CHAR(64) NOT NULL UNIQUE` (SHA-256 of opaque refresh token), `expires_at TIMESTAMPTZ NOT NULL`, `revoked_at TIMESTAMPTZ NULL`, `replaced_by_id INTEGER NULL REFERENCES refresh_tokens(id) ON DELETE SET NULL`, `user_agent VARCHAR(255) NOT NULL DEFAULT ''`, `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`.
    - Indexes: `idx_refresh_tokens_user_id`, `idx_refresh_tokens_expires_at`. Enables stateful logout, token rotation, reuse detection, and forced session revocation.
 3. **`projects` & `project_members` (`003_create_projects_and_members.sql`):**
    - `projects`: Preserves Level 2 fields (`id`, `name`, `description`, `status`, `created_at`, `updated_at`) + adds `owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT`.
-   - Uniqueness: `uq_projects_owner_name_lower` (`UNIQUE (owner_id, LOWER(name))`) so distinct users can own independently named projects without cross-user collisions *(open for review vs. global uniqueness)*.
+   - Uniqueness (Approved): `uq_projects_owner_name_lower` (`UNIQUE (owner_id, LOWER(name))`) so different users may own projects with identical names while preventing case-insensitive duplicates per owner.
    - `project_members`: `project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE`, `user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE`, `role VARCHAR(20) NOT NULL CHECK (role IN ('owner', 'editor', 'viewer'))`, `added_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`, `PRIMARY KEY (project_id, user_id)`, plus `idx_project_members_user_id`.
    - Every project automatically creates an `'owner'` membership row for `owner_id` inside a single DB transaction.
 4. **`tasks` (`004_create_tasks.sql`):**
    - Preserves Level 2 columns + constraints (`project_id FK ON DELETE RESTRICT`, `title`, `description`, `status`, `priority`, `due_date DATE NULL`, `created_at`, `updated_at`).
-   - Adds `created_by_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT` and `assignee_id INTEGER NULL REFERENCES users(id) ON DELETE SET NULL`, plus optional `assignee VARCHAR(80) NOT NULL DEFAULT ''` (or derived `assigneeName` from joined `users` + optional display label — see Section 9 decisions).
-   - **Performance Search Optimization:** Enable `CREATE EXTENSION IF NOT EXISTS pg_trgm;` (if permitted on host, or fallback `to_tsvector` GIN index) + GIN trigram indexes on `tasks(title gin_trgm_ops)`, `tasks(description gin_trgm_ops)`, `projects(name gin_trgm_ops)` + `idx_tasks_assignee_id`.
+   - Adds `created_by_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT` and relational `assignee_id INTEGER NULL REFERENCES users(id) ON DELETE SET NULL` (returning derived `assigneeName` from joined `users` without any second free-text `assignee` source of truth).
+   - **Performance Search Optimization (Approved):** Uses PostgreSQL built-in full-text search with a `GIN` index (`to_tsvector('english', coalesce(title, '') || ' ' || coalesce(description, ''))`) queried via `websearch_to_tsquery` / `plainto_tsquery`, plus `idx_tasks_assignee_id`. **Index Scope Distinction:** A `to_tsvector` `GIN` index accelerates lexeme/token full-text queries (`@@`) and does **not** accelerate arbitrary `%term%` `ILIKE` substring scans; both behavior and query paths are explicitly separated, documented, and tested.
 5. **`notifications` (`005_create_notifications.sql`):**
    - `id` (Identity PK), `recipient_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE`, `actor_id INTEGER NULL REFERENCES users(id) ON DELETE SET NULL`, `project_id INTEGER NULL REFERENCES projects(id) ON DELETE CASCADE`, `task_id INTEGER NULL REFERENCES tasks(id) ON DELETE SET NULL`, `type VARCHAR(40)` (`'task_assigned' | 'task_status_changed' | 'task_updated' | 'task_deleted' | 'project_member_added' | 'project_role_updated'`), `message VARCHAR(300) NOT NULL`, `read_at TIMESTAMPTZ NULL`, `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`.
    - Index: `idx_notifications_recipient_unread` (`recipient_id, read_at, created_at DESC`).
@@ -181,7 +181,7 @@ Keeping SQL migrations in `server/db/migrations/` authoritative and mirroring th
 | `@ransora/server` | `express-rate-limit` | Brute-force & DoS protection | Strict rate limiting on auth routes and write APIs |
 | `@ransora/server` | `compression` + `@types/compression` | Gzip/Brotli HTTP responses | Payload size performance optimization |
 | `@ransora/server` | `pino` + `pino-http` | Structured JSON request logs | Production observability with automatic header/password redaction |
-| `@ransora/server` | `bcryptjs` *(or `node:crypto scrypt`)* | Password hashing | Safe slow hashing (`scrypt` requires zero extra deps; `bcryptjs` zero native build) |
+| `@ransora/server` | Node `node:crypto` (`scrypt`) | Password hashing | Built-in OWASP-compliant KDF with random per-user salts; zero native build dependencies |
 | `@ransora/client` | `socket.io-client` (`^4.8.x`) | Browser Socket.IO client | Typed bidirectional WebSocket client |
 | `@ransora/client` | `react-router-dom` (`^7.x`) | Declarative SPA routing | Clean separation of Login, Register, Dashboard, Project Detail, Notifications, Profile, Admin |
 | Root (devDep) | `concurrently` | Combined `npm run dev` script | Starts server + Vite client smoothly in one command |
@@ -196,7 +196,7 @@ Keeping SQL migrations in `server/db/migrations/` authoritative and mirroring th
 
 ### 6.3 Performance Optimization Requirements
 
-- **Database:** `pg_trgm` GIN trigram search indexes + composite `(project_id, status, priority)` and `idx_notifications_recipient_unread` indexes; `SELECT` projection excluding `password_hash`; eliminate redundant `existsById` pre-checks in `taskService.ts`; cursor or bounded `limit`/`offset` pagination on `GET /api/tasks` and `GET /api/notifications`.
+- **Database:** Built-in PostgreSQL full-text `to_tsvector` + `GIN` index (with explicit separation from `ILIKE` substring matching) + composite `(project_id, status, priority)` and `idx_notifications_recipient_unread` indexes; `SELECT` projection excluding `password_hash`; eliminate redundant `existsById` pre-checks in `taskService.ts`; bounded `limit`/`offset` pagination on `GET /api/tasks` and `GET /api/notifications`.
 - **Backend HTTP:** `compression()` middleware; `Cache-Control: no-store` on `/api/auth` and private API responses; hashed Vite static assets with long-lived cache headers in production; single shared `pg.Pool`.
 - **Frontend:** Route-level `React.lazy` + `Suspense` code splitting (Auth/Admin/Notifications split from core dashboard bundle); `useMemo` / `useCallback` stability; debounced search (`220ms`) + `AbortController` cancellation; single shared Socket.IO connection; throttled `task:editing` emissions.
 
@@ -212,8 +212,8 @@ Keeping SQL migrations in `server/db/migrations/` authoritative and mirroring th
 
 ### 6.5 Deployment Requirements
 
-- **Production Build & Serving:** `npm run build` compiles `@ransora/shared`, `@ransora/server` (`tsc` + generated Prisma client), and `@ransora/client` (`vite build` → `client/dist`). Express serves `client/dist` in `NODE_ENV=production` (when `SERVE_CLIENT=true` or single-origin deploy) with SPA fallback excluding `/api` and `/socket.io`, while also supporting split frontend CDN + backend API deployment via `VITE_API_BASE_URL`, `VITE_SOCKET_URL`, and `CORS_ORIGIN`.
-- **Containerization & CI:** Multi-stage `Dockerfile` (Node 22 Alpine, non-root user, healthcheck on `GET /api/health`), `docker-compose.yml` (App + PostgreSQL 17 + persistent volume), `.dockerignore`, `.github/workflows/ci.yml` (build, typecheck, automated test suite with PostgreSQL 17 service), and `docs/DEPLOYMENT.md` covering Render/Railway/Docker setup.
+- **Production Build & Serving (Approved Single-Origin Topology):** `npm run build` compiles `@ransora/shared`, `@ransora/server` (`tsc` + generated Prisma client), and `@ransora/client` (`vite build` → `client/dist`). Express serves `client/dist`, `/api`, and `/socket.io` from a single origin in `NODE_ENV=production` (SPA fallback excluding `/api` and `/socket.io`), while production PostgreSQL runs separately as an external managed database service (`DATABASE_URL`).
+- **Containerization & CI:** Multi-stage application `Dockerfile` (Node 22 Alpine, non-root user, healthcheck on `GET /api/health` — decoupled from external production PostgreSQL), optional local `docker-compose.yml` for local production-parity testing, `.dockerignore`, `.github/workflows/ci.yml` (lint, format, typecheck, build, automated test suite with PostgreSQL 17 service), and `docs/DEPLOYMENT.md`.
 
 ---
 
@@ -252,18 +252,18 @@ Each phase ends with strict verification (`npm run build && npm run typecheck &&
 | **Token theft (XSS) or CSRF on auth cookies** | Unauthorized account takeover | Access JWT in memory only (no `localStorage`); `HttpOnly; SameSite=Lax` refresh cookie with rotation + reuse detection; strict `CORS_ORIGIN`; React escaping + `helmet`. |
 | **Socket.IO privilege escalation or stale rooms** | Unauthorized user receives live project events | Enforce JWT verification on `io.use`, authorize DB membership before `socket.join('project:<id>')`, and force-leave/disconnect sockets on membership revocation or deactivation. |
 | **Echo / race conditions between REST and Socket.IO** | Duplicate list rows or stale overwrites | Carry `mutationId` + `actorId` on socket events, update state deterministically via `id`/`updatedAt`, keep `AbortController` guards on REST fetches, and avoid optimistic drift on critical state. |
-| **PostgreSQL `pg_trgm` extension permissions on cloud hosts** | Migration failure during deployment | Wrap `CREATE EXTENSION IF NOT EXISTS pg_trgm` cleanly or fall back to built-in `to_tsvector('english', ...)` GIN index which requires zero superuser privileges on managed Postgres! *(Flagged for review below.)* |
-| **Native dependency build failures on Windows (`argon2`)** | Blocks `npm install` or CI | Prefer Node.js built-in `crypto.scrypt` (zero native C++ build) or pure-JS `bcryptjs` unless prebuilt `argon2` binaries are confirmed. |
+| **Extension-free FTS vs. `ILIKE` expectations** | Misleading search benchmarks or host extension errors | Use PostgreSQL built-in `to_tsvector` + `GIN` index (zero extensions needed) and explicitly document/test that `GIN` accelerates `tsquery` FTS, not `ILIKE '%...%'` substring scans. |
+| **Native dependency build failures on Windows (`argon2`)** | Blocks `npm install` or CI | Approved use of Node.js built-in `crypto.scrypt` with random per-user salts (zero native build dependencies). |
 
 ---
 
-## 9. Decisions Requiring Review Before Phase 1 Implementation
+## 9. Approved Architecture Decisions (Review Complete)
 
-Please confirm your preferences on these architectural choices before Phase 1 begins:
+All six pre-implementation architecture decisions have been approved:
 
-1. **Project Collaboration & Ownership Scope:** Approve the proposed **Project Owner + Project Collaborators (`owner | editor | viewer`) + Global `admin`** model (enables true RBAC + multi-user Socket.IO live collaboration & user-specific notifications), or prefer strictly private single-owner projects?
-2. **Project Name Uniqueness:** Switch from global `LOWER(name)` uniqueness to per-owner uniqueness `UNIQUE (owner_id, LOWER(name))` so different users can independently create projects with common names?
-3. **Task Assignee Model:** Replace Level 2's free-text `assignee` string with relational `assignee_id` (`FK -> users(id)`) + derived `assigneeName` (powering targeted `notification:new` events), or retain an optional free-text label alongside `assigneeId`?
-4. **Password Hashing Mechanism:** Use Node 22 built-in `crypto.scrypt` (zero extra dependencies, zero Windows native compilation risk) or `bcryptjs` / `argon2`?
-5. **Full-Text Search Index Strategy:** Use built-in PostgreSQL `to_tsvector` GIN index (works on every managed Postgres host without extension privileges) alongside escaped `ILIKE`, or `pg_trgm` GIN?
-6. **Production Deployment Target:** Confirm preferred deployment format for Phase 6 — **Docker (`Dockerfile` + `docker-compose.yml`) + single-origin Render/Railway guide** (Express serving `client/dist` + `/api` + `/socket.io`) or split frontend/backend origins?
+1. **Project Collaboration & Ownership Scope:** Global roles `admin | member` paired with project roles `owner | editor | viewer`, enforced strictly on the backend.
+2. **Project Name Uniqueness:** `UNIQUE (owner_id, LOWER(name))` — different users may own projects with identical names.
+3. **Task Assignee Model:** Relational `assignee_id` (`FK -> users(id)`) returning derived `assigneeName` where appropriate, with no second free-text `assignee` source of truth.
+4. **Password Hashing Mechanism:** Node.js built-in `crypto.scrypt` with secure random salts and OWASP-appropriate cost parameters; plaintext passwords never stored or returned.
+5. **Full-Text Search Index Strategy:** PostgreSQL built-in full-text search (`to_tsvector` / `tsquery`) with a `GIN` index; explicitly documented and tested that this index does not accelerate `ILIKE` substring searches.
+6. **Production Deployment Target:** Single-origin deployment where Express serves the React frontend, REST API, and Socket.IO; production PostgreSQL is managed separately from the application container.

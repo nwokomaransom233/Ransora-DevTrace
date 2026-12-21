@@ -1,0 +1,13 @@
+node_modules/
+package-lock.json
+dist/
+build/
+coverage/
+server/src/generated/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+!client/.env.example
+docs/LEVEL-1-AND-LEVEL-2-TECHNICAL-HANDOVER.md
+docs/LEVEL-3-ARCHITECTURE-AND-PLAN.md
