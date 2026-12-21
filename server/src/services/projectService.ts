@@ -6,7 +6,11 @@ import type {
   SanitizedProjectPayload,
 } from '@ransora/shared';
 
-import { AppError, isPostgresErrorWithCode } from '../errors/AppError.ts';
+import {
+  AppError,
+  isForeignKeyConstraintError,
+  isUniqueConstraintError,
+} from '../errors/AppError.ts';
 import type { ProjectRepository } from '../repositories/projectRepository.ts';
 
 export interface ProjectService {
@@ -42,7 +46,7 @@ export function createProjectService(
       try {
         return await projectRepository.createProject(input);
       } catch (error) {
-        if (isPostgresErrorWithCode(error, '23505')) {
+        if (isUniqueConstraintError(error)) {
           throw new AppError(
             409,
             'PROJECT_NAME_CONFLICT',
@@ -68,7 +72,7 @@ export function createProjectService(
         }
         return updated;
       } catch (error) {
-        if (isPostgresErrorWithCode(error, '23505')) {
+        if (isUniqueConstraintError(error)) {
           throw new AppError(
             409,
             'PROJECT_NAME_CONFLICT',
@@ -94,7 +98,7 @@ export function createProjectService(
         }
         return updated;
       } catch (error) {
-        if (isPostgresErrorWithCode(error, '23505')) {
+        if (isUniqueConstraintError(error)) {
           const attemptedName = patch.name ?? 'requested name';
           throw new AppError(
             409,
@@ -135,7 +139,7 @@ export function createProjectService(
         }
         return { id, deleted: true };
       } catch (error) {
-        if (isPostgresErrorWithCode(error, '23503')) {
+        if (isForeignKeyConstraintError(error)) {
           throw new AppError(
             409,
             'PROJECT_HAS_TASKS',

@@ -1,16 +1,35 @@
 import type { ApiErrorResponse } from '@ransora/shared';
 import type { NextFunction, Request, Response } from 'express';
 
-import { AppError, isPostgresErrorWithCode } from '../errors/AppError.ts';
+import {
+  AppError,
+  getDriverAdapterOriginalCode,
+  isForeignKeyConstraintError,
+  isPostgresErrorWithCode,
+  isPrismaKnownErrorWithCode,
+  isUniqueConstraintError,
+} from '../errors/AppError.ts';
+import { Prisma } from '../generated/prisma/client.ts';
 
 const PG_UNAVAILABLE_CODES = new Set([
   'ECONNREFUSED',
+  'ECONNRESET',
+  'ENOTFOUND',
   'ETIMEDOUT',
   '57P01',
   '57P02',
   '57P03',
   '08001',
   '08006',
+]);
+
+const PRISMA_UNAVAILABLE_CODES = new Set([
+  'P1000',
+  'P1001',
+  'P1002',
+  'P1008',
+  'P1011',
+  'P1017',
 ]);
 
 function isMalformedJsonSyntaxError(error: unknown): boolean {
@@ -34,7 +53,8 @@ function isPayloadTooLargeError(error: unknown): boolean {
 
 /**
  * Centralized Express 5 JSON error handler.
- * Never leaks internal stack traces, raw SQL text, or connection credentials.
+ * Maps both Prisma ORM and underlying PostgreSQL error codes without leaking
+ * internal stack traces, raw SQL text, or connection credentials.
  */
 export function errorHandler(
   error: unknown,
@@ -84,50 +104,56 @@ export function errorHandler(
     return;
   }
 
-  if (isPostgresErrorWithCode(error)) {
-    if (error.code === '23505') {
-      res.status(409).json({
-        success: false,
-        error: {
-          code: 'PROJECT_NAME_CONFLICT',
-          message: 'A record with that unique value already exists.',
-        },
-      });
-      return;
-    }
+  if (isUniqueConstraintError(error)) {
+    res.status(409).json({
+      success: false,
+      error: {
+        code: 'PROJECT_NAME_CONFLICT',
+        message: 'A record with that unique value already exists.',
+      },
+    });
+    return;
+  }
 
-    if (error.code === '23503') {
-      res.status(409).json({
-        success: false,
-        error: {
-          code: 'PROJECT_HAS_TASKS',
-          message: 'Operation violates a relational foreign-key constraint.',
-        },
-      });
-      return;
-    }
+  if (isForeignKeyConstraintError(error)) {
+    res.status(409).json({
+      success: false,
+      error: {
+        code: 'PROJECT_HAS_TASKS',
+        message: 'Operation violates a relational foreign-key constraint.',
+      },
+    });
+    return;
+  }
 
-    if (error.code === '22P02' || error.code === '23514') {
-      res.status(400).json({
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'Request data violates database format or check constraints.',
-        },
-      });
-      return;
-    }
+  const adapterPgCode = getDriverAdapterOriginalCode(error);
+  const effectivePgCode =
+    (isPostgresErrorWithCode(error) ? error.code : undefined) ?? adapterPgCode;
 
-    if (PG_UNAVAILABLE_CODES.has(error.code)) {
-      res.status(503).json({
-        success: false,
-        error: {
-          code: 'DATABASE_UNAVAILABLE',
-          message: 'PostgreSQL database is currently unavailable.',
-        },
-      });
-      return;
-    }
+  if (effectivePgCode === '22P02' || effectivePgCode === '23514') {
+    res.status(400).json({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Request data violates database format or check constraints.',
+      },
+    });
+    return;
+  }
+
+  if (
+    error instanceof Prisma.PrismaClientInitializationError ||
+    (isPrismaKnownErrorWithCode(error) && PRISMA_UNAVAILABLE_CODES.has(error.code)) ||
+    (effectivePgCode !== undefined && PG_UNAVAILABLE_CODES.has(effectivePgCode))
+  ) {
+    res.status(503).json({
+      success: false,
+      error: {
+        code: 'DATABASE_UNAVAILABLE',
+        message: 'PostgreSQL database is currently unavailable.',
+      },
+    });
+    return;
   }
 
   const safeErrorName = error instanceof Error ? error.name : 'UnknownError';

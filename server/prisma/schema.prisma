@@ -1,0 +1,50 @@
+// Ransora DevTrace — Level 2 Prisma ORM Schema
+// Maps 1-to-1 onto the authoritative PostgreSQL 17 tables created by
+// server/db/migrations/001_create_projects.sql and 002_create_tasks.sql.
+// Existing SQL migrations remain authoritative for DDL (CHECK constraints and
+// functional case-insensitive unique index uq_projects_name_lower).
+
+generator client {
+  provider               = "prisma-client"
+  output                 = "../src/generated/prisma"
+  moduleFormat           = "esm"
+  generatedFileExtension = "ts"
+  importFileExtension    = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Project {
+  id          Int      @id @default(autoincrement())
+  name        String   @db.VarChar(80)
+  description String   @default("") @db.VarChar(500)
+  status      String   @default("active") @db.VarChar(20)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  tasks       Task[]
+
+  @@index([status], map: "idx_projects_status")
+  @@map("projects")
+}
+
+model Task {
+  id          Int       @id @default(autoincrement())
+  projectId   Int       @map("project_id")
+  title       String    @db.VarChar(120)
+  description String    @default("") @db.VarChar(500)
+  status      String    @default("todo") @db.VarChar(20)
+  priority    String    @default("medium") @db.VarChar(10)
+  assignee    String    @default("") @db.VarChar(80)
+  dueDate     DateTime? @map("due_date") @db.Date
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+  project     Project   @relation(fields: [projectId], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "fk_tasks_project_id")
+
+  @@index([projectId], map: "idx_tasks_project_id")
+  @@index([status, priority], map: "idx_tasks_status_priority")
+  @@index([dueDate], map: "idx_tasks_due_date")
+  @@index([createdAt(sort: Desc)], map: "idx_tasks_created_at")
+  @@map("tasks")
+}

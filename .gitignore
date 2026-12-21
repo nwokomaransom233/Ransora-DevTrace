@@ -5,6 +5,7 @@ node_modules/
 dist/
 build/
 *.tsbuildinfo
+server/src/generated/
 
 # Secret environment files (never commit real credentials)
 .env

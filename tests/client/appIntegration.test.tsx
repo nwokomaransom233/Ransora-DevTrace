@@ -366,6 +366,8 @@ describe('App integration — live hooks, modals, errors & state consistency', (
     render(<App />);
     await waitFor(() => {
       expect(screen.getByText('API Connected')).toBeInTheDocument();
+      expect(document.getElementById('loading-overlay')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
     });
 
     const slowRefresh = createDeferred<Task[]>();

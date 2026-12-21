@@ -5,6 +5,8 @@
   "description": "Ransora DevTrace Level 2 Express 5 + PostgreSQL 17 REST API Server",
   "type": "module",
   "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
     "@ransora/shared": "*",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
@@ -15,13 +17,16 @@
   "devDependencies": {
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
-    "@types/pg": "^8.23.1"
+    "@types/pg": "^8.23.1",
+    "prisma": "7.10.1"
   },
   "scripts": {
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
-    "build": "npm run clean && tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dev": "node --watch src/server.ts",
+    "prisma:validate": "prisma validate --config=prisma.config.ts",
+    "prisma:generate": "prisma generate --config=prisma.config.ts",
+    "build": "npm run prisma:generate && npm run clean && tsc -p tsconfig.json",
+    "typecheck": "npm run prisma:generate && tsc -p tsconfig.json --noEmit",
+    "dev": "npm run prisma:generate && node --watch src/server.ts",
     "start": "node dist/src/server.js"
   }
 }

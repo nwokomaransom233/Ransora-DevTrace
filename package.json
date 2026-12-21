@@ -21,10 +21,12 @@
     "dev:server": "npm run dev --workspace=@ransora/server",
     "dev:client": "npm run build:shared && npm run dev --workspace=@ransora/client",
     "start:server": "npm run build:server && npm run start --workspace=@ransora/server",
+    "prisma:validate": "npm run prisma:validate --workspace=@ransora/server",
+    "prisma:generate": "npm run prisma:generate --workspace=@ransora/server",
     "typecheck:shared": "npm run typecheck --workspace=@ransora/shared",
     "typecheck:server": "npm run build:shared && npm run typecheck --workspace=@ransora/server",
     "typecheck:client": "npm run build:shared && npm run typecheck --workspace=@ransora/client",
-    "typecheck:tests": "npm run build:shared && tsc -p tests/tsconfig.json --noEmit && tsc -p tests/client/tsconfig.json --noEmit",
+    "typecheck:tests": "npm run build:shared && npm run prisma:generate && tsc -p tests/tsconfig.json --noEmit && tsc -p tests/client/tsconfig.json --noEmit",
     "typecheck": "npm run build:shared && npm run typecheck:shared && npm run typecheck --workspace=@ransora/server && npm run typecheck --workspace=@ransora/client && tsc -p tests/tsconfig.json --noEmit && tsc -p tests/client/tsconfig.json --noEmit",
     "db:preflight": "node server/db/preflight.ts",
     "db:create": "node server/db/createDatabases.ts",
@@ -34,9 +36,9 @@
     "db:seed:test": "node server/db/seeds/seedInitialData.ts --target=test",
     "db:verify": "node server/db/verifySchema.ts",
     "test:shared": "npm run build:shared && node --test \"tests/shared/*.test.ts\"",
-    "test:server": "npm run build:shared && node --test --test-concurrency=1 \"tests/server/*.test.ts\"",
+    "test:server": "npm run build:shared && npm run prisma:generate && node --test --test-concurrency=1 \"tests/server/*.test.ts\"",
     "test:client": "npm run build:shared && npm run test --workspace=@ransora/client",
-    "test": "npm run build:shared && node --test --test-concurrency=1 \"tests/shared/*.test.ts\" \"tests/server/*.test.ts\" && npm run test --workspace=@ransora/client"
+    "test": "npm run build:shared && npm run prisma:generate && node --test --test-concurrency=1 \"tests/shared/*.test.ts\" \"tests/server/*.test.ts\" && npm run test --workspace=@ransora/client"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",

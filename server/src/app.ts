@@ -8,9 +8,14 @@ import {
   getPool,
   type Queryable,
 } from './config/db.ts';
+import {
+  createPrismaClientFromQueryable,
+  getPrismaClient,
+} from './config/prisma.ts';
 import { createHealthController } from './controllers/healthController.ts';
 import { createProjectController } from './controllers/projectController.ts';
 import { createTaskController } from './controllers/taskController.ts';
+import type { PrismaClient } from './generated/prisma/client.ts';
 import { errorHandler } from './middleware/errorHandler.ts';
 import { notFoundHandler } from './middleware/notFoundHandler.ts';
 import {
@@ -29,6 +34,7 @@ import { createTaskService } from './services/taskService.ts';
 export interface CreateAppOptions {
   readonly corsOrigins?: readonly string[];
   readonly resolveQueryable?: () => Queryable;
+  readonly resolvePrisma?: () => PrismaClient;
   readonly checkDbHealth?: () => Promise<DatabaseHealthCheckResult>;
   readonly getEnvironment?: () => string;
   readonly projectRepository?: ProjectRepository;
@@ -48,13 +54,30 @@ function parseCorsOriginsFromEnv(): readonly string[] {
 
 /**
  * Builds and returns the configured Express 5 application without binding a TCP socket,
- * enabling ephemeral-port HTTP integration testing against PostgreSQL.
+ * enabling ephemeral-port HTTP integration testing against PostgreSQL via Prisma ORM.
  */
 export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
 
   const resolveQueryable = options.resolveQueryable ?? getPool;
   const corsOrigins = options.corsOrigins ?? parseCorsOriginsFromEnv();
+
+  let cachedShimPrisma: PrismaClient | null = null;
+  let cachedShimQueryable: Queryable | null = null;
+
+  const resolvePrisma: () => PrismaClient =
+    options.resolvePrisma ??
+    (options.resolveQueryable
+      ? () => {
+          const current = resolveQueryable();
+          if (cachedShimPrisma && cachedShimQueryable === current) {
+            return cachedShimPrisma;
+          }
+          cachedShimQueryable = current;
+          cachedShimPrisma = createPrismaClientFromQueryable(current);
+          return cachedShimPrisma;
+        }
+      : getPrismaClient);
 
   app.use(helmet());
   app.use(
@@ -67,9 +90,9 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use(express.json({ limit: '100kb' }));
 
   const projectRepository =
-    options.projectRepository ?? createProjectRepository(resolveQueryable);
+    options.projectRepository ?? createProjectRepository(resolvePrisma);
   const taskRepository =
-    options.taskRepository ?? createTaskRepository(resolveQueryable);
+    options.taskRepository ?? createTaskRepository(resolvePrisma);
 
   const healthService = createHealthService({
     checkDbHealth: options.checkDbHealth ?? (() => checkDatabaseHealth(resolveQueryable())),

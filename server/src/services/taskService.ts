@@ -8,7 +8,7 @@ import type {
   TaskSummaryQueryParams,
 } from '@ransora/shared';
 
-import { AppError, isPostgresErrorWithCode } from '../errors/AppError.ts';
+import { AppError, isForeignKeyConstraintError } from '../errors/AppError.ts';
 import type { ProjectRepository } from '../repositories/projectRepository.ts';
 import type { TaskRepository } from '../repositories/taskRepository.ts';
 
@@ -60,7 +60,7 @@ export function createTaskService(
       try {
         return await taskRepository.createTask(input);
       } catch (error) {
-        if (isPostgresErrorWithCode(error, '23503')) {
+        if (isForeignKeyConstraintError(error)) {
           throw new AppError(
             404,
             'PROJECT_NOT_FOUND',
@@ -101,7 +101,7 @@ export function createTaskService(
         }
         return replaced;
       } catch (error) {
-        if (isPostgresErrorWithCode(error, '23503')) {
+        if (isForeignKeyConstraintError(error)) {
           throw new AppError(
             404,
             'PROJECT_NOT_FOUND',
@@ -147,7 +147,7 @@ export function createTaskService(
         }
         return updated;
       } catch (error) {
-        if (isPostgresErrorWithCode(error, '23503') && patch.projectId !== undefined) {
+        if (isForeignKeyConstraintError(error) && patch.projectId !== undefined) {
           throw new AppError(
             404,
             'PROJECT_NOT_FOUND',

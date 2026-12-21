@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { createApp } from './app.ts';
 import { checkDatabaseHealth, closePool, getPool } from './config/db.ts';
 import { loadServerEnv } from './config/env.ts';
+import { closePrismaClient, getPrismaClient } from './config/prisma.ts';
 
 export async function startServer(): Promise<Server> {
   const env = loadServerEnv();
@@ -20,6 +21,7 @@ export async function startServer(): Promise<Server> {
   const app = createApp({
     corsOrigins: env.corsOrigins,
     resolveQueryable: () => pool,
+    resolvePrisma: getPrismaClient,
     getEnvironment: () => env.nodeEnv,
   });
 
@@ -48,6 +50,7 @@ export async function startServer(): Promise<Server> {
       });
     });
 
+    await closePrismaClient();
     await closePool();
     console.log('[server] Graceful shutdown complete.');
   };
@@ -75,6 +78,7 @@ if (isExecutedDirectly) {
   startServer().catch(async (error: unknown) => {
     const message = error instanceof Error ? error.message : 'Unknown startup error.';
     console.error(`[server] Startup failed: ${message}`);
+    await closePrismaClient();
     await closePool();
     process.exitCode = 1;
   });

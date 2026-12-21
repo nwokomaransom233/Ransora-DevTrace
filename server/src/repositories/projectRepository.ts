@@ -6,34 +6,43 @@ import type {
   SanitizedProjectPayload,
 } from '@ransora/shared';
 
-import { getPool, type Queryable } from '../config/db.ts';
+import { getPrismaClient } from '../config/prisma.ts';
+import { isRecordNotFoundError } from '../errors/AppError.ts';
+import type { PrismaClient } from '../generated/prisma/client.ts';
 
-interface ProjectRow {
+interface PrismaProjectWithCount {
   id: number;
   name: string;
   description: string;
-  status: ProjectStatus;
-  task_count: number;
-  completed_task_count: number;
-  created_at: Date | string;
-  updated_at: Date | string;
-}
-
-function toIsoTimestamp(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
-}
-
-function mapProjectRow(row: ProjectRow): Project {
-  return {
-    id: row.id,
-    name: row.name,
-    description: row.description,
-    status: row.status,
-    taskCount: row.task_count,
-    completedTaskCount: row.completed_task_count,
-    createdAt: toIsoTimestamp(row.created_at),
-    updatedAt: toIsoTimestamp(row.updated_at),
+  status: string;
+  createdAt: Date;
+  updatedAt: Date;
+  _count: {
+    tasks: number;
   };
+}
+
+function mapProject(
+  record: PrismaProjectWithCount,
+  completedTaskCount: number,
+): Project {
+  return {
+    id: record.id,
+    name: record.name,
+    description: record.description,
+    status: record.status as ProjectStatus,
+    taskCount: record._count.tasks,
+    completedTaskCount,
+    createdAt: record.createdAt.toISOString(),
+    updatedAt: record.updatedAt.toISOString(),
+  };
+}
+
+function sortProjectsByNameAsc(projects: Project[]): Project[] {
+  return projects.sort((a, b) => {
+    const nameDiff = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+    return nameDiff !== 0 ? nameDiff : a.id - b.id;
+  });
 }
 
 export interface ProjectRepository {
@@ -46,186 +55,187 @@ export interface ProjectRepository {
   deleteProject(id: number): Promise<boolean>;
 }
 
+/**
+ * Prisma ORM implementation of ProjectRepository managing relational Project
+ * records and aggregate Task counts against PostgreSQL 17.
+ */
 export function createProjectRepository(
-  resolveQueryable: () => Queryable = getPool,
+  resolvePrisma: () => PrismaClient = getPrismaClient,
 ): ProjectRepository {
   return {
     async listProjects(filters: ProjectFilterParams = {}): Promise<Project[]> {
-      const db = resolveQueryable();
-      const params: unknown[] = [];
-      const conditions: string[] = [];
+      const prisma = resolvePrisma();
+      const where = filters.status !== undefined ? { status: filters.status } : undefined;
 
-      if (filters.status !== undefined) {
-        params.push(filters.status);
-        conditions.push(`p.status = $${params.length}`);
+      const records = await prisma.project.findMany({
+        where,
+        include: {
+          _count: {
+            select: { tasks: true },
+          },
+        },
+      });
+
+      if (records.length === 0) {
+        return [];
       }
 
-      const whereClause =
-        conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      const projectIds = records.map((record) => record.id);
+      const completedGroups = await prisma.task.groupBy({
+        by: ['projectId'],
+        where: {
+          projectId: { in: projectIds },
+          status: 'done',
+        },
+        _count: { _all: true },
+      });
 
-      const result = await db.query<ProjectRow>(
-        `SELECT
-           p.id,
-           p.name,
-           p.description,
-           p.status,
-           COUNT(t.id)::int AS task_count,
-           COUNT(t.id) FILTER (WHERE t.status = 'done')::int AS completed_task_count,
-           p.created_at,
-           p.updated_at
-         FROM projects p
-         LEFT JOIN tasks t ON t.project_id = p.id
-         ${whereClause}
-         GROUP BY p.id
-         ORDER BY LOWER(p.name) ASC, p.id ASC;`,
-        params,
+      const completedByProject = new Map<number, number>();
+      for (const group of completedGroups) {
+        completedByProject.set(group.projectId, group._count._all);
+      }
+
+      return sortProjectsByNameAsc(
+        records.map((record) =>
+          mapProject(record, completedByProject.get(record.id) ?? 0),
+        ),
       );
-
-      return result.rows.map(mapProjectRow);
     },
 
     async findProjectById(id: number): Promise<Project | null> {
-      const db = resolveQueryable();
-      const result = await db.query<ProjectRow>(
-        `SELECT
-           p.id,
-           p.name,
-           p.description,
-           p.status,
-           COUNT(t.id)::int AS task_count,
-           COUNT(t.id) FILTER (WHERE t.status = 'done')::int AS completed_task_count,
-           p.created_at,
-           p.updated_at
-         FROM projects p
-         LEFT JOIN tasks t ON t.project_id = p.id
-         WHERE p.id = $1
-         GROUP BY p.id;`,
-        [id],
-      );
+      const prisma = resolvePrisma();
+      const record = await prisma.project.findUnique({
+        where: { id },
+        include: {
+          _count: {
+            select: { tasks: true },
+          },
+        },
+      });
 
-      const row = result.rows[0];
-      return row ? mapProjectRow(row) : null;
+      if (!record) {
+        return null;
+      }
+
+      const completedTaskCount = await prisma.task.count({
+        where: { projectId: id, status: 'done' },
+      });
+
+      return mapProject(record, completedTaskCount);
     },
 
     async existsById(id: number): Promise<boolean> {
-      const db = resolveQueryable();
-      const result = await db.query<{ exists: boolean }>(
-        'SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1) AS exists;',
-        [id],
-      );
-      return result.rows[0]?.exists === true;
+      const prisma = resolvePrisma();
+      const count = await prisma.project.count({ where: { id } });
+      return count > 0;
     },
 
     async createProject(input: SanitizedProjectPayload): Promise<Project> {
-      const db = resolveQueryable();
-      const result = await db.query<ProjectRow>(
-        `INSERT INTO projects (name, description, status)
-         VALUES ($1, $2, $3)
-         RETURNING
-           id,
-           name,
-           description,
-           status,
-           0::int AS task_count,
-           0::int AS completed_task_count,
-           created_at,
-           updated_at;`,
-        [input.name, input.description, input.status],
-      );
+      const prisma = resolvePrisma();
+      const created = await prisma.project.create({
+        data: {
+          name: input.name,
+          description: input.description,
+          status: input.status,
+        },
+      });
 
-      const row = result.rows[0];
-      if (!row) {
-        throw new Error('Failed to retrieve created project row.');
-      }
-      return mapProjectRow(row);
+      return {
+        id: created.id,
+        name: created.name,
+        description: created.description,
+        status: created.status as ProjectStatus,
+        taskCount: 0,
+        completedTaskCount: 0,
+        createdAt: created.createdAt.toISOString(),
+        updatedAt: created.updatedAt.toISOString(),
+      };
     },
 
     async replaceProject(
       id: number,
       input: SanitizedProjectPayload,
     ): Promise<Project | null> {
-      const db = resolveQueryable();
-      const result = await db.query<ProjectRow>(
-        `WITH updated AS (
-           UPDATE projects
-           SET name = $2,
-               description = $3,
-               status = $4,
-               updated_at = NOW()
-           WHERE id = $1
-           RETURNING id, name, description, status, created_at, updated_at
-         )
-         SELECT
-           u.id,
-           u.name,
-           u.description,
-           u.status,
-           (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = u.id) AS task_count,
-           (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = u.id AND t.status = 'done') AS completed_task_count,
-           u.created_at,
-           u.updated_at
-         FROM updated u;`,
-        [id, input.name, input.description, input.status],
-      );
+      const prisma = resolvePrisma();
+      try {
+        const updated = await prisma.project.update({
+          where: { id },
+          data: {
+            name: input.name,
+            description: input.description,
+            status: input.status,
+            updatedAt: new Date(),
+          },
+          include: {
+            _count: {
+              select: { tasks: true },
+            },
+          },
+        });
 
-      const row = result.rows[0];
-      return row ? mapProjectRow(row) : null;
+        const completedTaskCount = await prisma.task.count({
+          where: { projectId: id, status: 'done' },
+        });
+
+        return mapProject(updated, completedTaskCount);
+      } catch (error) {
+        if (isRecordNotFoundError(error)) {
+          return null;
+        }
+        throw error;
+      }
     },
 
     async updateProject(
       id: number,
       patch: SanitizedProjectPatchPayload,
     ): Promise<Project | null> {
-      const db = resolveQueryable();
-      const params: unknown[] = [id];
-      const assignments: string[] = [];
+      const prisma = resolvePrisma();
+      try {
+        const updated = await prisma.project.update({
+          where: { id },
+          data: {
+            ...(patch.name !== undefined ? { name: patch.name } : {}),
+            ...(patch.description !== undefined
+              ? { description: patch.description }
+              : {}),
+            ...(patch.status !== undefined ? { status: patch.status } : {}),
+            updatedAt: new Date(),
+          },
+          include: {
+            _count: {
+              select: { tasks: true },
+            },
+          },
+        });
 
-      if (patch.name !== undefined) {
-        params.push(patch.name);
-        assignments.push(`name = $${params.length}`);
+        const completedTaskCount = await prisma.task.count({
+          where: { projectId: id, status: 'done' },
+        });
+
+        return mapProject(updated, completedTaskCount);
+      } catch (error) {
+        if (isRecordNotFoundError(error)) {
+          return null;
+        }
+        throw error;
       }
-      if (patch.description !== undefined) {
-        params.push(patch.description);
-        assignments.push(`description = $${params.length}`);
-      }
-      if (patch.status !== undefined) {
-        params.push(patch.status);
-        assignments.push(`status = $${params.length}`);
-      }
-
-      assignments.push('updated_at = NOW()');
-
-      const result = await db.query<ProjectRow>(
-        `WITH updated AS (
-           UPDATE projects
-           SET ${assignments.join(', ')}
-           WHERE id = $1
-           RETURNING id, name, description, status, created_at, updated_at
-         )
-         SELECT
-           u.id,
-           u.name,
-           u.description,
-           u.status,
-           (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = u.id) AS task_count,
-           (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = u.id AND t.status = 'done') AS completed_task_count,
-           u.created_at,
-           u.updated_at
-         FROM updated u;`,
-        params,
-      );
-
-      const row = result.rows[0];
-      return row ? mapProjectRow(row) : null;
     },
 
     async deleteProject(id: number): Promise<boolean> {
-      const db = resolveQueryable();
-      const result = await db.query<{ id: number }>(
-        'DELETE FROM projects WHERE id = $1 RETURNING id;',
-        [id],
-      );
-      return result.rows.length > 0;
+      const prisma = resolvePrisma();
+      try {
+        await prisma.project.delete({
+          where: { id },
+          select: { id: true },
+        });
+        return true;
+      } catch (error) {
+        if (isRecordNotFoundError(error)) {
+          return false;
+        }
+        throw error;
+      }
     },
   };
 }

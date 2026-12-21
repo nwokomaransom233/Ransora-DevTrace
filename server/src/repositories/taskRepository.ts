@@ -9,51 +9,57 @@ import type {
   TaskSummaryQueryParams,
 } from '@ransora/shared';
 
-import { getPool, type Queryable } from '../config/db.ts';
+import { getPrismaClient } from '../config/prisma.ts';
+import { isRecordNotFoundError } from '../errors/AppError.ts';
+import type { Prisma, PrismaClient } from '../generated/prisma/client.ts';
 
-interface TaskRow {
+interface PrismaTaskWithProject {
   id: number;
-  project_id: number;
-  project_name: string;
+  projectId: number;
   title: string;
   description: string;
-  status: TaskStatus;
-  priority: TaskPriority;
+  status: string;
+  priority: string;
   assignee: string;
-  due_date: string | null;
-  created_at: Date | string;
-  updated_at: Date | string;
-}
-
-interface TaskSummaryRow {
-  total: number;
-  todo: number;
-  in_progress: number;
-  in_review: number;
-  done: number;
-}
-
-function toIsoTimestamp(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+  dueDate: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  project: {
+    name: string;
+  };
 }
 
 function escapeLikePattern(rawSearch: string): string {
   return rawSearch.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
 
-function mapTaskRow(row: TaskRow): Task {
+function toPrismaDate(isoDate: string | null): Date | null {
+  if (isoDate === null) {
+    return null;
+  }
+  return new Date(`${isoDate}T00:00:00.000Z`);
+}
+
+function formatPrismaDate(value: Date | null): string | null {
+  if (value === null) {
+    return null;
+  }
+  return value.toISOString().slice(0, 10);
+}
+
+function mapTask(record: PrismaTaskWithProject): Task {
   return {
-    id: row.id,
-    projectId: row.project_id,
-    projectName: row.project_name,
-    title: row.title,
-    description: row.description,
-    status: row.status,
-    priority: row.priority,
-    assignee: row.assignee,
-    dueDate: row.due_date,
-    createdAt: toIsoTimestamp(row.created_at),
-    updatedAt: toIsoTimestamp(row.updated_at),
+    id: record.id,
+    projectId: record.projectId,
+    projectName: record.project.name,
+    title: record.title,
+    description: record.description,
+    status: record.status as TaskStatus,
+    priority: record.priority as TaskPriority,
+    assignee: record.assignee,
+    dueDate: formatPrismaDate(record.dueDate),
+    createdAt: record.createdAt.toISOString(),
+    updatedAt: record.updatedAt.toISOString(),
   };
 }
 
@@ -67,282 +73,210 @@ export interface TaskRepository {
   deleteTask(id: number): Promise<boolean>;
 }
 
+/**
+ * Prisma ORM implementation of TaskRepository supporting relational project
+ * includes, groupBy status summaries, escaped case-insensitive search, and
+ * UTC date-only preservation for PostgreSQL DATE columns.
+ */
 export function createTaskRepository(
-  resolveQueryable: () => Queryable = getPool,
+  resolvePrisma: () => PrismaClient = getPrismaClient,
 ): TaskRepository {
   return {
     async getTaskSummary(params: TaskSummaryQueryParams = {}): Promise<TaskSummary> {
-      const db = resolveQueryable();
-      const queryParams: unknown[] = [];
-      let whereClause = '';
+      const prisma = resolvePrisma();
+      const where: Prisma.TaskWhereInput | undefined =
+        params.projectId !== undefined ? { projectId: params.projectId } : undefined;
 
-      if (params.projectId !== undefined) {
-        queryParams.push(params.projectId);
-        whereClause = 'WHERE project_id = $1';
+      const grouped = await prisma.task.groupBy({
+        by: ['status'],
+        where,
+        _count: { _all: true },
+      });
+
+      let todo = 0;
+      let inProgress = 0;
+      let inReview = 0;
+      let done = 0;
+
+      for (const row of grouped) {
+        const count = row._count._all;
+        if (row.status === 'todo') {
+          todo += count;
+        } else if (row.status === 'in-progress') {
+          inProgress += count;
+        } else if (row.status === 'in-review') {
+          inReview += count;
+        } else if (row.status === 'done') {
+          done += count;
+        }
       }
 
-      const result = await db.query<TaskSummaryRow>(
-        `SELECT
-           COUNT(*)::int AS total,
-           COUNT(*) FILTER (WHERE status = 'todo')::int AS todo,
-           COUNT(*) FILTER (WHERE status = 'in-progress')::int AS in_progress,
-           COUNT(*) FILTER (WHERE status = 'in-review')::int AS in_review,
-           COUNT(*) FILTER (WHERE status = 'done')::int AS done
-         FROM tasks
-         ${whereClause};`,
-        queryParams,
-      );
-
-      const row = result.rows[0];
       return {
-        total: row?.total ?? 0,
-        todo: row?.todo ?? 0,
-        inProgress: row?.in_progress ?? 0,
-        inReview: row?.in_review ?? 0,
-        done: row?.done ?? 0,
+        total: todo + inProgress + inReview + done,
+        todo,
+        inProgress,
+        inReview,
+        done,
       };
     },
 
     async listTasks(filters: TaskFilterParams = {}): Promise<Task[]> {
-      const db = resolveQueryable();
-      const params: unknown[] = [];
-      const conditions: string[] = [];
+      const prisma = resolvePrisma();
+      const conditions: Prisma.TaskWhereInput[] = [];
 
       if (filters.status !== undefined) {
-        params.push(filters.status);
-        conditions.push(`t.status = $${params.length}`);
+        conditions.push({ status: filters.status });
       }
-
       if (filters.priority !== undefined) {
-        params.push(filters.priority);
-        conditions.push(`t.priority = $${params.length}`);
+        conditions.push({ priority: filters.priority });
       }
-
       if (filters.projectId !== undefined) {
-        params.push(filters.projectId);
-        conditions.push(`t.project_id = $${params.length}`);
+        conditions.push({ projectId: filters.projectId });
       }
-
       if (filters.search !== undefined && filters.search.length > 0) {
-        const escapedPattern = `%${escapeLikePattern(filters.search)}%`;
-        params.push(escapedPattern);
-        const idx = params.length;
-        conditions.push(
-          `(t.title ILIKE $${idx} ESCAPE '\\' OR t.description ILIKE $${idx} ESCAPE '\\' OR t.assignee ILIKE $${idx} ESCAPE '\\' OR p.name ILIKE $${idx} ESCAPE '\\')`,
-        );
+        const escaped = escapeLikePattern(filters.search);
+        conditions.push({
+          OR: [
+            { title: { contains: escaped, mode: 'insensitive' } },
+            { description: { contains: escaped, mode: 'insensitive' } },
+            { assignee: { contains: escaped, mode: 'insensitive' } },
+            { project: { is: { name: { contains: escaped, mode: 'insensitive' } } } },
+          ],
+        });
       }
 
-      const whereClause =
-        conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      const records = await prisma.task.findMany({
+        where: conditions.length > 0 ? { AND: conditions } : undefined,
+        include: {
+          project: {
+            select: { name: true },
+          },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      });
 
-      const result = await db.query<TaskRow>(
-        `SELECT
-           t.id,
-           t.project_id,
-           p.name AS project_name,
-           t.title,
-           t.description,
-           t.status,
-           t.priority,
-           t.assignee,
-           t.due_date,
-           t.created_at,
-           t.updated_at
-         FROM tasks t
-         INNER JOIN projects p ON p.id = t.project_id
-         ${whereClause}
-         ORDER BY t.created_at DESC, t.id DESC;`,
-        params,
-      );
-
-      return result.rows.map(mapTaskRow);
+      return records.map(mapTask);
     },
 
     async findTaskById(id: number): Promise<Task | null> {
-      const db = resolveQueryable();
-      const result = await db.query<TaskRow>(
-        `SELECT
-           t.id,
-           t.project_id,
-           p.name AS project_name,
-           t.title,
-           t.description,
-           t.status,
-           t.priority,
-           t.assignee,
-           t.due_date,
-           t.created_at,
-           t.updated_at
-         FROM tasks t
-         INNER JOIN projects p ON p.id = t.project_id
-         WHERE t.id = $1;`,
-        [id],
-      );
+      const prisma = resolvePrisma();
+      const record = await prisma.task.findUnique({
+        where: { id },
+        include: {
+          project: {
+            select: { name: true },
+          },
+        },
+      });
 
-      const row = result.rows[0];
-      return row ? mapTaskRow(row) : null;
+      return record ? mapTask(record) : null;
     },
 
     async createTask(input: SanitizedTaskPayload): Promise<Task> {
-      const db = resolveQueryable();
-      const result = await db.query<TaskRow>(
-        `WITH inserted AS (
-           INSERT INTO tasks (project_id, title, description, status, priority, assignee, due_date)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING id, project_id, title, description, status, priority, assignee, due_date, created_at, updated_at
-         )
-         SELECT
-           i.id,
-           i.project_id,
-           p.name AS project_name,
-           i.title,
-           i.description,
-           i.status,
-           i.priority,
-           i.assignee,
-           i.due_date,
-           i.created_at,
-           i.updated_at
-         FROM inserted i
-         INNER JOIN projects p ON p.id = i.project_id;`,
-        [
-          input.projectId,
-          input.title,
-          input.description,
-          input.status,
-          input.priority,
-          input.assignee,
-          input.dueDate,
-        ],
-      );
+      const prisma = resolvePrisma();
+      const created = await prisma.task.create({
+        data: {
+          projectId: input.projectId,
+          title: input.title,
+          description: input.description,
+          status: input.status,
+          priority: input.priority,
+          assignee: input.assignee,
+          dueDate: toPrismaDate(input.dueDate),
+        },
+        include: {
+          project: {
+            select: { name: true },
+          },
+        },
+      });
 
-      const row = result.rows[0];
-      if (!row) {
-        throw new Error('Failed to retrieve created task row.');
-      }
-      return mapTaskRow(row);
+      return mapTask(created);
     },
 
     async replaceTask(id: number, input: SanitizedTaskPayload): Promise<Task | null> {
-      const db = resolveQueryable();
-      const result = await db.query<TaskRow>(
-        `WITH updated AS (
-           UPDATE tasks
-           SET project_id = $2,
-               title = $3,
-               description = $4,
-               status = $5,
-               priority = $6,
-               assignee = $7,
-               due_date = $8,
-               updated_at = NOW()
-           WHERE id = $1
-           RETURNING id, project_id, title, description, status, priority, assignee, due_date, created_at, updated_at
-         )
-         SELECT
-           u.id,
-           u.project_id,
-           p.name AS project_name,
-           u.title,
-           u.description,
-           u.status,
-           u.priority,
-           u.assignee,
-           u.due_date,
-           u.created_at,
-           u.updated_at
-         FROM updated u
-         INNER JOIN projects p ON p.id = u.project_id;`,
-        [
-          id,
-          input.projectId,
-          input.title,
-          input.description,
-          input.status,
-          input.priority,
-          input.assignee,
-          input.dueDate,
-        ],
-      );
+      const prisma = resolvePrisma();
+      try {
+        const updated = await prisma.task.update({
+          where: { id },
+          data: {
+            projectId: input.projectId,
+            title: input.title,
+            description: input.description,
+            status: input.status,
+            priority: input.priority,
+            assignee: input.assignee,
+            dueDate: toPrismaDate(input.dueDate),
+            updatedAt: new Date(),
+          },
+          include: {
+            project: {
+              select: { name: true },
+            },
+          },
+        });
 
-      const row = result.rows[0];
-      return row ? mapTaskRow(row) : null;
+        return mapTask(updated);
+      } catch (error) {
+        if (isRecordNotFoundError(error)) {
+          return null;
+        }
+        throw error;
+      }
     },
 
     async updateTask(
       id: number,
       patch: SanitizedTaskPatchPayload,
     ): Promise<Task | null> {
-      const db = resolveQueryable();
-      const params: unknown[] = [id];
-      const assignments: string[] = [];
+      const prisma = resolvePrisma();
+      try {
+        const updated = await prisma.task.update({
+          where: { id },
+          data: {
+            ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
+            ...(patch.title !== undefined ? { title: patch.title } : {}),
+            ...(patch.description !== undefined
+              ? { description: patch.description }
+              : {}),
+            ...(patch.status !== undefined ? { status: patch.status } : {}),
+            ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+            ...(patch.assignee !== undefined ? { assignee: patch.assignee } : {}),
+            ...(patch.dueDate !== undefined
+              ? { dueDate: toPrismaDate(patch.dueDate) }
+              : {}),
+            updatedAt: new Date(),
+          },
+          include: {
+            project: {
+              select: { name: true },
+            },
+          },
+        });
 
-      if (patch.projectId !== undefined) {
-        params.push(patch.projectId);
-        assignments.push(`project_id = $${params.length}`);
+        return mapTask(updated);
+      } catch (error) {
+        if (isRecordNotFoundError(error)) {
+          return null;
+        }
+        throw error;
       }
-      if (patch.title !== undefined) {
-        params.push(patch.title);
-        assignments.push(`title = $${params.length}`);
-      }
-      if (patch.description !== undefined) {
-        params.push(patch.description);
-        assignments.push(`description = $${params.length}`);
-      }
-      if (patch.status !== undefined) {
-        params.push(patch.status);
-        assignments.push(`status = $${params.length}`);
-      }
-      if (patch.priority !== undefined) {
-        params.push(patch.priority);
-        assignments.push(`priority = $${params.length}`);
-      }
-      if (patch.assignee !== undefined) {
-        params.push(patch.assignee);
-        assignments.push(`assignee = $${params.length}`);
-      }
-      if (patch.dueDate !== undefined) {
-        params.push(patch.dueDate);
-        assignments.push(`due_date = $${params.length}`);
-      }
-
-      assignments.push('updated_at = NOW()');
-
-      const result = await db.query<TaskRow>(
-        `WITH updated AS (
-           UPDATE tasks
-           SET ${assignments.join(', ')}
-           WHERE id = $1
-           RETURNING id, project_id, title, description, status, priority, assignee, due_date, created_at, updated_at
-         )
-         SELECT
-           u.id,
-           u.project_id,
-           p.name AS project_name,
-           u.title,
-           u.description,
-           u.status,
-           u.priority,
-           u.assignee,
-           u.due_date,
-           u.created_at,
-           u.updated_at
-         FROM updated u
-         INNER JOIN projects p ON p.id = u.project_id;`,
-        params,
-      );
-
-      const row = result.rows[0];
-      return row ? mapTaskRow(row) : null;
     },
 
     async deleteTask(id: number): Promise<boolean> {
-      const db = resolveQueryable();
-      const result = await db.query<{ id: number }>(
-        'DELETE FROM tasks WHERE id = $1 RETURNING id;',
-        [id],
-      );
-      return result.rows.length > 0;
+      const prisma = resolvePrisma();
+      try {
+        await prisma.task.delete({
+          where: { id },
+          select: { id: true },
+        });
+        return true;
+      } catch (error) {
+        if (isRecordNotFoundError(error)) {
+          return false;
+        }
+        throw error;
+      }
     },
   };
 }
