@@ -1,5 +1,7 @@
 import type { ApiErrorCode, ApiErrorResponse } from '@ransora/shared';
 
+import { Prisma } from '../generated/prisma/client.ts';
+
 const PG_UNAVAILABLE_CODES = new Set([
   'ECONNREFUSED',
   'ECONNRESET',
@@ -10,6 +12,15 @@ const PG_UNAVAILABLE_CODES = new Set([
   '57P03',
   '08001',
   '08006',
+]);
+
+const PRISMA_UNAVAILABLE_CODES = new Set([
+  'P1000',
+  'P1001',
+  'P1002',
+  'P1008',
+  'P1011',
+  'P1017',
 ]);
 
 /**
@@ -49,24 +60,130 @@ export function isPostgresErrorWithCode(
   return expectedCode === undefined ? true : code === expectedCode;
 }
 
+export function isPrismaKnownErrorWithCode(
+  error: unknown,
+  expectedCode?: string,
+): error is Prisma.PrismaClientKnownRequestError {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) {
+    return false;
+  }
+  return expectedCode === undefined ? true : error.code === expectedCode;
+}
+
+export function getDriverAdapterOriginalCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('meta' in error)) {
+    return undefined;
+  }
+  const meta = (error as { meta?: unknown }).meta;
+  if (typeof meta !== 'object' || meta === null || !('driverAdapterError' in meta)) {
+    return undefined;
+  }
+  const adapterError = (meta as { driverAdapterError?: unknown }).driverAdapterError;
+  if (
+    typeof adapterError !== 'object' ||
+    adapterError === null ||
+    !('cause' in adapterError)
+  ) {
+    return undefined;
+  }
+  const cause = (adapterError as { cause?: unknown }).cause;
+  if (
+    typeof cause === 'object' &&
+    cause !== null &&
+    'originalCode' in cause &&
+    typeof (cause as { originalCode?: unknown }).originalCode === 'string'
+  ) {
+    return (cause as { originalCode: string }).originalCode;
+  }
+  return undefined;
+}
+
+export function getPostgresErrorConstraint(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'meta' in error) {
+    const meta = (error as { meta?: Record<string, unknown> }).meta;
+    const adapterCause = (
+      meta?.driverAdapterError as { cause?: { constraint?: unknown } } | undefined
+    )?.cause;
+    const rawConstraint = adapterCause?.constraint;
+    if (typeof rawConstraint === 'string') {
+      return rawConstraint;
+    }
+    if (
+      typeof rawConstraint === 'object' &&
+      rawConstraint !== null &&
+      'index' in rawConstraint &&
+      typeof (rawConstraint as { index?: unknown }).index === 'string'
+    ) {
+      return (rawConstraint as { index: string }).index;
+    }
+  }
+
+  if (isPostgresErrorWithCode(error) && typeof error.constraint === 'string') {
+    return error.constraint;
+  }
+
+  return undefined;
+}
+
+function getEffectivePgCode(error: unknown): string | undefined {
+  return (
+    getDriverAdapterOriginalCode(error) ??
+    (isPostgresErrorWithCode(error) ? error.code : undefined)
+  );
+}
+
 export function isUniqueConstraintError(error: unknown): boolean {
-  return isPostgresErrorWithCode(error, '23505');
+  return (
+    isPrismaKnownErrorWithCode(error, 'P2002') ||
+    isPostgresErrorWithCode(error, '23505') ||
+    getDriverAdapterOriginalCode(error) === '23505'
+  );
 }
 
 export function isForeignKeyConstraintError(error: unknown): boolean {
-  return isPostgresErrorWithCode(error, '23503');
+  return (
+    isPrismaKnownErrorWithCode(error, 'P2003') ||
+    isPostgresErrorWithCode(error, '23503') ||
+    getDriverAdapterOriginalCode(error) === '23503'
+  );
+}
+
+export function isRecordNotFoundError(error: unknown): boolean {
+  return isPrismaKnownErrorWithCode(error, 'P2025');
 }
 
 export function isCheckConstraintError(error: unknown): boolean {
-  return isPostgresErrorWithCode(error, '23514');
+  const effectivePgCode = getEffectivePgCode(error);
+  return effectivePgCode === '23514' || isPrismaKnownErrorWithCode(error, 'P2004');
 }
 
 export function isInvalidInputSyntaxError(error: unknown): boolean {
-  return isPostgresErrorWithCode(error, '22P02');
+  const effectivePgCode = getEffectivePgCode(error);
+  return effectivePgCode === '22P02' || isPrismaKnownErrorWithCode(error, 'P2000');
 }
 
 export function isPgUnavailableError(error: unknown): boolean {
-  return isPostgresErrorWithCode(error) && PG_UNAVAILABLE_CODES.has(error.code);
+  const effectivePgCode = getEffectivePgCode(error);
+
+  return (
+    error instanceof Prisma.PrismaClientInitializationError ||
+    (isPrismaKnownErrorWithCode(error) && PRISMA_UNAVAILABLE_CODES.has(error.code)) ||
+    (effectivePgCode !== undefined && PG_UNAVAILABLE_CODES.has(effectivePgCode))
+  );
+}
+
+function mapUniqueErrorCode(error: unknown): ApiErrorCode {
+  const constraint = getPostgresErrorConstraint(error);
+  if (constraint === 'uq_users_email_lower') {
+    return 'EMAIL_CONFLICT';
+  }
+  if (
+    constraint === 'project_members_pkey' ||
+    constraint === 'uq_project_members_single_owner'
+  ) {
+    return 'MEMBER_ALREADY_EXISTS';
+  }
+  return 'PROJECT_NAME_CONFLICT';
 }
 
 /**
@@ -97,7 +214,7 @@ export function mapErrorToApiResponse(error: unknown): {
       body: {
         success: false,
         error: {
-          code: 'PROJECT_NAME_CONFLICT',
+          code: mapUniqueErrorCode(error),
           message: 'A record with that unique value already exists.',
         },
       },
@@ -112,6 +229,19 @@ export function mapErrorToApiResponse(error: unknown): {
         error: {
           code: 'PROJECT_HAS_TASKS',
           message: 'Operation violates a relational foreign-key constraint.',
+        },
+      },
+    };
+  }
+
+  if (isRecordNotFoundError(error)) {
+    return {
+      statusCode: 404,
+      body: {
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: 'The requested record does not exist.',
         },
       },
     };

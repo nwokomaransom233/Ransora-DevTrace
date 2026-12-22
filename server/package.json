@@ -5,16 +5,21 @@
   "description": "Ransora DevTrace Level 3 Server Core — Environment Validation, Database Isolation Guards, and Error Conventions",
   "type": "module",
   "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
     "@ransora/shared": "*",
     "dotenv": "^18.0.10",
     "pg": "^8.23.1"
   },
   "devDependencies": {
-    "@types/pg": "^8.23.1"
+    "@types/pg": "^8.23.1",
+    "prisma": "7.10.1"
   },
   "scripts": {
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
-    "build": "npm run clean && tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "prisma:validate": "prisma validate --config=prisma.config.ts",
+    "prisma:generate": "prisma generate --config=prisma.config.ts",
+    "build": "npm run prisma:generate && npm run clean && tsc -p tsconfig.json",
+    "typecheck": "npm run prisma:generate && tsc -p tsconfig.json --noEmit"
   }
 }

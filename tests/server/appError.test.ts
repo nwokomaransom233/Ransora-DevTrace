@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { Prisma } from '../../server/src/generated/prisma/client.ts';
 import { AppError, mapErrorToApiResponse } from '../../server/src/errors/AppError.ts';
 
 void describe('Server AppError & PostgreSQL error envelope mapping', () => {
@@ -39,6 +40,66 @@ void describe('Server AppError & PostgreSQL error envelope mapping', () => {
     assert.equal(mappedDown.statusCode, 503);
     assert.equal(mappedDown.body.error.code, 'DATABASE_UNAVAILABLE');
     assert.equal(mappedDown.body.error.message.includes('secret'), false);
+  });
+
+  void it('maps Prisma 7 adapter-pg P2002/P2003/P2025/P2039 constraint errors safely', () => {
+    const emailConflict = new Prisma.PrismaClientKnownRequestError(
+      'Unique constraint failed',
+      {
+        code: 'P2002',
+        clientVersion: '7.10.1',
+        meta: {
+          driverAdapterError: {
+            cause: {
+              originalCode: '23505',
+              constraint: { index: 'uq_users_email_lower' },
+            },
+          },
+        },
+      },
+    );
+    assert.equal(mapErrorToApiResponse(emailConflict).body.error.code, 'EMAIL_CONFLICT');
+
+    const memberConflict = new Prisma.PrismaClientKnownRequestError(
+      'Unique constraint failed',
+      {
+        code: 'P2002',
+        clientVersion: '7.10.1',
+        meta: {
+          driverAdapterError: {
+            cause: {
+              originalCode: '23505',
+              constraint: { index: 'project_members_pkey' },
+            },
+          },
+        },
+      },
+    );
+    assert.equal(
+      mapErrorToApiResponse(memberConflict).body.error.code,
+      'MEMBER_ALREADY_EXISTS',
+    );
+
+    const checkWrapped = new Prisma.PrismaClientKnownRequestError('Check failed', {
+      code: 'P2039',
+      clientVersion: '7.10.1',
+      meta: {
+        driverAdapterError: {
+          cause: {
+            originalCode: '23514',
+          },
+        },
+      },
+    });
+    assert.equal(mapErrorToApiResponse(checkWrapped).statusCode, 400);
+    assert.equal(mapErrorToApiResponse(checkWrapped).body.error.code, 'VALIDATION_ERROR');
+
+    const notFound = new Prisma.PrismaClientKnownRequestError('Record missing', {
+      code: 'P2025',
+      clientVersion: '7.10.1',
+    });
+    assert.equal(mapErrorToApiResponse(notFound).statusCode, 404);
+    assert.equal(mapErrorToApiResponse(notFound).body.error.code, 'NOT_FOUND');
   });
 
   void it('never leaks unexpected exception messages in 500 responses', () => {
