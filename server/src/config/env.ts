@@ -30,15 +30,27 @@ export interface SafeDatabaseTarget {
   readonly databaseName: string;
 }
 
+export const MAX_ACCESS_TOKEN_TTL_SECONDS = 86_400;
+
 export interface JwtEnvConfig {
   readonly accessSecret: string | undefined;
   readonly refreshSecret: string | undefined;
   readonly accessExpiresIn: string;
+  readonly accessExpiresInSeconds: number;
+  readonly refreshExpiresDays: number;
+}
+
+export interface ValidatedAuthSecrets {
+  readonly accessSecret: string;
+  readonly refreshSecret: string;
+  readonly accessExpiresIn: string;
+  readonly accessExpiresInSeconds: number;
   readonly refreshExpiresDays: number;
 }
 
 export interface ServerEnvConfig {
   readonly nodeEnv: NodeEnvironment;
+  readonly host: string;
   readonly port: number;
   readonly corsOrigins: readonly string[];
   readonly serveClient: boolean;
@@ -283,6 +295,21 @@ function parseNodeEnv(rawNodeEnv: string | undefined): NodeEnvironment {
   );
 }
 
+function parseHost(rawHost: string | undefined, nodeEnv: NodeEnvironment): string {
+  const defaultHost = nodeEnv === 'production' ? '0.0.0.0' : '127.0.0.1';
+  if (!rawHost || rawHost.trim() === '') {
+    return defaultHost;
+  }
+  const trimmed = rawHost.trim();
+  const hasSinglePortSuffix = /^[^:]+:\d+$/.test(trimmed);
+  if (/^[a-z]+:\/\//i.test(trimmed) || /[\s/]/.test(trimmed) || hasSinglePortSuffix) {
+    throw new EnvConfigurationError(
+      'HOST must be a bare hostname or IP address without scheme, path, port, or whitespace.',
+    );
+  }
+  return trimmed;
+}
+
 function parsePort(rawPort: string | undefined): number {
   if (!rawPort || rawPort.trim() === '') {
     return 5000;
@@ -353,6 +380,76 @@ function validateJwtSecret(
   return trimmed;
 }
 
+function parseAccessExpiresInSeconds(rawDuration: string | undefined): {
+  raw: string;
+  seconds: number;
+} {
+  const normalized = rawDuration?.trim() || '15m';
+  const match = /^(\d+)(s|m|h|d)?$/i.exec(normalized);
+  if (!match || !match[1]) {
+    throw new EnvConfigurationError(
+      'JWT_ACCESS_EXPIRES_IN must be a positive duration such as "15m", "900s", or "1h".',
+    );
+  }
+
+  const amount = Number(match[1]);
+  const unit = (match[2] ?? 's').toLowerCase();
+  const multiplier = unit === 'd' ? 86_400 : unit === 'h' ? 3600 : unit === 'm' ? 60 : 1;
+  const seconds = amount * multiplier;
+
+  if (
+    !Number.isSafeInteger(seconds) ||
+    seconds < 1 ||
+    seconds > MAX_ACCESS_TOKEN_TTL_SECONDS
+  ) {
+    throw new EnvConfigurationError(
+      `JWT_ACCESS_EXPIRES_IN must resolve between 1 and ${MAX_ACCESS_TOKEN_TTL_SECONDS} seconds.`,
+    );
+  }
+
+  return { raw: normalized, seconds };
+}
+
+/**
+ * Validates any raw JWT secret cleanly with zero silent fallback defaults.
+ */
+export function assertValidJwtSecret(
+  rawSecret: string | undefined,
+  variableName: string,
+): string {
+  const validated = validateJwtSecret(rawSecret, variableName, true);
+  if (!validated) {
+    throw new EnvConfigurationError(`${variableName} is required.`);
+  }
+  return validated;
+}
+
+/**
+ * Requires complete, distinct >=32-character access and refresh secrets when
+ * booting authentication services or signing/verifying tokens.
+ */
+export function requireAuthEnvSecrets(config: ServerEnvConfig): ValidatedAuthSecrets {
+  const accessSecret = assertValidJwtSecret(config.jwt.accessSecret, 'JWT_ACCESS_SECRET');
+  const refreshSecret = assertValidJwtSecret(
+    config.jwt.refreshSecret,
+    'JWT_REFRESH_SECRET',
+  );
+
+  if (accessSecret === refreshSecret) {
+    throw new EnvConfigurationError(
+      'JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct secrets.',
+    );
+  }
+
+  return {
+    accessSecret,
+    refreshSecret,
+    accessExpiresIn: config.jwt.accessExpiresIn,
+    accessExpiresInSeconds: config.jwt.accessExpiresInSeconds,
+    refreshExpiresDays: config.jwt.refreshExpiresDays,
+  };
+}
+
 function parsePositiveDays(rawDays: string | undefined, defaultDays: number): number {
   if (!rawDays || rawDays.trim() === '') {
     return defaultDays;
@@ -379,6 +476,7 @@ export function loadServerEnv(
   }
 
   const nodeEnv = parseNodeEnv(envSource.NODE_ENV);
+  const host = parseHost(envSource.HOST, nodeEnv);
   const port = parsePort(envSource.PORT);
   const corsOrigins = parseCorsOrigins(envSource.CORS_ORIGIN);
   const serveClient = parseBooleanFlag(
@@ -442,11 +540,12 @@ export function loadServerEnv(
     );
   }
 
-  const accessExpiresIn = envSource.JWT_ACCESS_EXPIRES_IN?.trim() || '15m';
+  const parsedAccessTtl = parseAccessExpiresInSeconds(envSource.JWT_ACCESS_EXPIRES_IN);
   const refreshExpiresDays = parsePositiveDays(envSource.JWT_REFRESH_EXPIRES_DAYS, 7);
 
   return {
     nodeEnv,
+    host,
     port,
     corsOrigins,
     serveClient,
@@ -458,7 +557,8 @@ export function loadServerEnv(
     jwt: {
       accessSecret,
       refreshSecret,
-      accessExpiresIn,
+      accessExpiresIn: parsedAccessTtl.raw,
+      accessExpiresInSeconds: parsedAccessTtl.seconds,
       refreshExpiresDays,
     },
   };

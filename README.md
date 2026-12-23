@@ -11,14 +11,14 @@ Full-stack multi-user engineering project and task collaboration platform with a
 
 > **Strict Workspace & Database Isolation:** This repository (`C:/Users/USER/Downloads/Ransora-DevTrace-Level-3`) is completely independent from Level 1 (`Ransora-DevTrace-Lite`) and Level 2 (`Ransora-DevTrace-Level-2`). Level 3 uses exclusively `ransora_devtrace_l3` (development) and `ransora_devtrace_l3_test` (automated tests) and blocks Level 1/2 databases (`ransora_devtrace`, `ransora_devtrace_test`, `ransora_devtrace_lite`) at configuration, migration, seed, and test verification layers.
 
-## Monorepo Layout (Phase 1 & Phase 2 Complete)
+## Monorepo Layout (Phase 5 Full-Stack & Real-Time Application)
 
 ```text
-shared/      @ransora/shared — Public DTO contracts, role/status enums, pagination, pure validators & search helpers
-server/      @ransora/server — Env/DB guards, SQL-first migrations, Prisma 7.10.1 (@prisma/adapter-pg), repositories & scrypt hashing
-client/      @ransora/client — React 19 + Vite 6 + TypeScript foundation, design tokens, UTC formatters & Vitest config
-tests/       Automated unit & live PostgreSQL 17 integration tests (shared, server/DB node:test + client Vitest/RTL)
-docs/        Handover baseline, Level 3 architecture & plan, and PostgreSQL/Prisma design guide
+shared/      @ransora/shared — Public DTO contracts, role/status enums, pagination, realtime events, pure validators & search helpers
+server/      @ransora/server — Env/DB guards, SQL-first migrations (001..006), Prisma 7.10.1 (@prisma/adapter-pg), repositories, domain services, Express 5 app, modular HTTP routes, Socket.IO real-time notification engine & graceful server lifecycle
+client/      @ransora/client — React 19 + Vite 6 + TypeScript SPA with declarative routing, in-memory JWT + single-flight refresh, REST integration, Socket.IO real-time notifications, design system UI & Vitest/RTL tests
+tests/       Automated unit & live PostgreSQL 17 integration tests (shared, server/service/HTTP/realtime/DB node:test + client Vitest/RTL)
+docs/        Handover baseline, Level 3 architecture & plan, PostgreSQL/Prisma guide, REST API spec, Real-Time Socket.IO spec, Frontend spec, and ADR-001
 submission/  Codveda Level 3 submission evidence (compiled in Phase 6)
 ```
 
@@ -45,13 +45,21 @@ npm run db:preflight        # Read-only PostgreSQL 17 & cluster inspection
 npm run db:create           # Non-destructively create missing ransora_devtrace_l3 & _test DBs
 npm run prisma:validate     # Validate server/prisma/schema.prisma
 npm run prisma:generate     # Generate Prisma Client to gitignored server/src/generated/prisma
-npm run db:migrate          # Apply ordered SQL migrations (001..005) to ransora_devtrace_l3
-npm run db:migrate:test     # Apply ordered SQL migrations (001..005) to ransora_devtrace_l3_test
-npm run db:seed             # Seed repeatable multi-user baseline into ransora_devtrace_l3 ONLY
-npm run db:verify           # Inspect live tables, constraints, triggers, indexes & row counts
+npm run db:migrate                # Apply ordered SQL migrations (001..006) to ransora_devtrace_l3
+npm run db:migrate:test           # Apply ordered SQL migrations (001..006) to ransora_devtrace_l3_test
+npm run db:seed                   # Seed repeatable multi-user baseline (admin/member) into ransora_devtrace_l3 ONLY
+npm run auth:bootstrap-super-admin # Provision the sole super_admin via SUPER_ADMIN_* env vars
+npm run auth:recover-super-admin   # Restricted operator inspection, rotation (--mode=rotate), or controlled replacement (--mode=replace)
+npm run db:verify                 # Inspect live tables, constraints, triggers, indexes & row counts
 ```
 
-> **Authoritative SQL Migration Rule:** SQL files in `server/db/migrations/` own DDL (`CHECK` constraints, partial/functional indexes, `GIN` full-text index, composite foreign keys, deferred ownership triggers). Never execute `prisma db push`, `prisma migrate dev`, `prisma migrate reset`, or `prisma migrate deploy`.
+> **Authoritative SQL Migration Rule:** SQL files in `server/db/migrations/` own DDL (`CHECK` constraints, partial/functional indexes including `uq_users_single_super_admin`, `GIN` full-text index, composite foreign keys, deferred ownership triggers). Never execute `prisma db push`, `prisma migrate dev`, `prisma migrate reset`, or `prisma migrate deploy`.
+
+### Operator Bootstrap & Recovery Security Rules
+
+- Supply operator credentials strictly via `.env` / shell environment (`SUPER_ADMIN_NAME`, `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD`, `SUPER_ADMIN_RECOVERY_PASSWORD`, and `OPERATOR_REASON` in production). Never pass secrets on command-line arguments.
+- `auth:recover-super-admin` defaults to read-only `--mode=inspect`; mutating recovery requires explicit `--confirm=ROTATE_SUPER_ADMIN` or `--confirm=REPLACE_SUPER_ADMIN` (plus `--confirm-production` and `OPERATOR_REASON` in `NODE_ENV=production`).
+- Operational Pino audit logs emitted to stdout are not independently immutable/WORM without external log shipping; periodic cleanup of expired `refresh_tokens` (`cleanupQuiescentExpiredTokens`) is wired into `server/src/server.ts` via an in-process single-flight scheduler (`tokenCleanupScheduler.ts`).
 
 ## Verification & Quality Scripts
 
@@ -67,9 +75,13 @@ npm run db:verify           # Inspect live tables, constraints, triggers, indexe
 
 ## Documentation
 
+- [Frontend Architecture & Integration Specification](docs/FRONTEND.md)
+- [Real-Time Socket.IO Architecture & Security Specification](docs/REALTIME.md)
+- [REST API & HTTP Lifecycle Specification](docs/API.md)
+- [ADR-001: Administrator Governance & Single Super Administrator (Authoritative)](docs/ADR-001-ADMINISTRATOR-GOVERNANCE.md)
 - [Database Architecture, Prisma 7 & Operational Guide](docs/DATABASE.md)
 - [Level 1 & Level 2 Technical Handover](docs/LEVEL-1-AND-LEVEL-2-TECHNICAL-HANDOVER.md)
 - [Level 3 Architecture & Phased Implementation Plan](docs/LEVEL-3-ARCHITECTURE-AND-PLAN.md)
 - [Codveda Level 3 Submission Summary](submission/README.md)
 
-_Current Stage: **Phase 2 Complete** (Database Architecture, Prisma 7.10.1 ORM + `@prisma/adapter-pg`, Authoritative SQL Migrations `001`–`005`, Development-Only Scrypt Seeding, Six Typed Repositories & PostgreSQL 17 Integration Verification). REST API endpoints, Socket.IO real-time communication, React authentication views, and production deployment remain scheduled for Phases 3–6._
+_Current Stage: **Phase 5 Complete** (React 19 + TypeScript + Vite 6 application integrated with the Express 5 REST API and authenticated Socket.IO notification layer: in-memory JWT + cookie refresh mutex, declarative protected/role-gated routes, responsive navy/workspace UI design system, project/membership/ownership workflows, FTS task board, live notification inbox synchronization, and super-admin vs admin governance separation). Dockerization, CI pipeline, production deployment guide, and final Codveda submission packaging remain scheduled for Phase 6._

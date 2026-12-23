@@ -124,7 +124,7 @@ void describe('Phase 2 DB Integration — Tasks, Composite Assignee FK, FTS GIN 
       dueDate: null,
     });
 
-    // Reject assignment to non-member (fk_tasks_project_assignee -> 23503/P2003)
+    // A4.3: Reject assignment to non-member (fk_tasks_project_assignee -> 400 VALIDATION_ERROR)
     await assert.rejects(
       () =>
         taskRepo.createTask(owner.id, {
@@ -136,10 +136,17 @@ void describe('Phase 2 DB Integration — Tasks, Composite Assignee FK, FTS GIN 
           assigneeId: outsider.id,
           dueDate: null,
         }),
-      isForeignKeyConstraintError,
+      (err: unknown) => {
+        const mapped = mapErrorToApiResponse(err);
+        return (
+          isForeignKeyConstraintError(err) &&
+          mapped.statusCode === 400 &&
+          mapped.body.error.code === 'VALIDATION_ERROR'
+        );
+      },
     );
 
-    // Reject invalid projectId or invalid createdById
+    // A4.3: Reject invalid projectId (404 PROJECT_NOT_FOUND) and invalid createdById (404 USER_NOT_FOUND)
     await assert.rejects(
       () =>
         taskRepo.createTask(owner.id, {
@@ -151,7 +158,14 @@ void describe('Phase 2 DB Integration — Tasks, Composite Assignee FK, FTS GIN 
           assigneeId: null,
           dueDate: null,
         }),
-      isForeignKeyConstraintError,
+      (err: unknown) => {
+        const mapped = mapErrorToApiResponse(err);
+        return (
+          isForeignKeyConstraintError(err) &&
+          mapped.statusCode === 404 &&
+          mapped.body.error.code === 'PROJECT_NOT_FOUND'
+        );
+      },
     );
     await assert.rejects(
       () =>
@@ -164,7 +178,14 @@ void describe('Phase 2 DB Integration — Tasks, Composite Assignee FK, FTS GIN 
           assigneeId: null,
           dueDate: null,
         }),
-      isForeignKeyConstraintError,
+      (err: unknown) => {
+        const mapped = mapErrorToApiResponse(err);
+        return (
+          isForeignKeyConstraintError(err) &&
+          mapped.statusCode === 404 &&
+          mapped.body.error.code === 'USER_NOT_FOUND'
+        );
+      },
     );
 
     // Reject invalid status / priority / short title
@@ -300,6 +321,17 @@ void describe('Phase 2 DB Integration — Tasks, Composite Assignee FK, FTS GIN 
       'thentic',
     );
     assert.equal(ilikeMidword.length, 1);
+
+    // 4. A4.2: Non-empty punctuation-only search queries producing no FTS tokens MUST return empty results & exact pagination meta
+    for (const punctuationSearch of ['!!!', '---', '&|():', '***']) {
+      const emptyResult = await taskRepo.listTasksForUser(owner.id, {
+        search: punctuationSearch,
+        limit: 10,
+        page: 1,
+      });
+      assert.deepEqual(emptyResult.items, []);
+      assert.deepEqual(emptyResult.meta, buildPaginationMeta(0, 0, 10, 0));
+    }
   });
 
   void it('enforces notification ownership, task/project consistency, actor deletion SET NULL, and task deletion SET NULL (task_id)', async () => {

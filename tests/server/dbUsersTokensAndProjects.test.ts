@@ -5,6 +5,7 @@ import { after, before, beforeEach, describe, it } from 'node:test';
 import { SENSITIVE_INTERNAL_USER_FIELDS } from '@ransora/shared';
 
 import {
+  AppError,
   isForeignKeyConstraintError,
   isUniqueConstraintError,
   mapErrorToApiResponse,
@@ -260,6 +261,146 @@ void describe('Phase 2 DB Integration — Users, Refresh-Token Families, Ownersh
       [slidingRes.rows[0]?.id],
     );
     assert.equal(stillThere.rows[0]?.count, 1);
+
+    // P3.4.1 Atomic disabled-account check inside rotateTokenAtomic:
+    // Must not insert a replacement row and must revoke existing user tokens atomically.
+    const countBeforeDisabled = await ctx.testPool.query<{ count: number }>(
+      'SELECT COUNT(*)::int AS count FROM refresh_tokens WHERE user_id = $1;',
+      [user.id],
+    );
+    await ctx.testPool.query('UPDATE users SET is_active = FALSE WHERE id = $1;', [
+      user.id,
+    ]);
+    const disabledRotation = await tokenRepo.rotateTokenAtomic({
+      presentedTokenHash: sha256Hex('sliding-live-leaf'),
+      replacementTokenHash: sha256Hex('should-never-be-inserted'),
+      expiresAt: future,
+    });
+    assert.equal(disabledRotation.status, 'account_disabled');
+    const countAfterDisabled = await ctx.testPool.query<{ count: number }>(
+      'SELECT COUNT(*)::int AS count FROM refresh_tokens WHERE user_id = $1;',
+      [user.id],
+    );
+    assert.equal(countAfterDisabled.rows[0]?.count, countBeforeDisabled.rows[0]?.count);
+    const slidingLeafAfter = await tokenRepo.findByTokenHash(
+      sha256Hex('sliding-live-leaf'),
+    );
+    assert.ok(slidingLeafAfter && slidingLeafAfter.revokedAt !== null);
+
+    // Missing/unknown token leaves zero extra rows
+    const missingRot = await tokenRepo.rotateTokenAtomic({
+      presentedTokenHash: sha256Hex('completely-unknown-token'),
+      replacementTokenHash: sha256Hex('never-inserted-2'),
+      expiresAt: future,
+    });
+    assert.equal(missingRot.status, 'invalid');
+  });
+
+  void it('enforces P3.4.1 updateAdminUserFields protections against super_admin modification, non-appointable roles, self-mod, and atomic deactivation revocation', async () => {
+    const userRepo = createUserRepository(() => ctx.prisma);
+    const tokenRepo = createRefreshTokenRepository(() => ctx.prisma);
+    const pw = await hashPassword('HelperGuard!123');
+
+    const superAdmin = await userRepo.createBootstrapSuperAdmin({
+      name: 'Sole Super Admin',
+      email: 'sole.super@devtrace.local',
+      passwordHash: pw,
+    });
+    const adminActor = await userRepo.createUser({
+      name: 'Ordinary Admin',
+      email: 'ordinary.admin@devtrace.local',
+      passwordHash: pw,
+      role: 'admin',
+    });
+    const memberTarget = await userRepo.createUser({
+      name: 'Target Member',
+      email: 'target.member@devtrace.local',
+      passwordHash: pw,
+      role: 'member',
+    });
+
+    const memberSession = await tokenRepo.createRootToken({
+      userId: memberTarget.id,
+      tokenHash: sha256Hex('member-active-token-hash'),
+      expiresAt: new Date(Date.now() + 7 * 86_400_000),
+    });
+
+    // Reject assigning super_admin through ordinary helper
+    await assert.rejects(
+      () =>
+        userRepo.updateAdminUserFields(
+          memberTarget.id,
+          { role: 'super_admin' as unknown as 'admin' },
+          undefined,
+          { actorUserId: superAdmin.id },
+        ),
+      (err: unknown) =>
+        err instanceof AppError &&
+        err.statusCode === 400 &&
+        err.code === 'VALIDATION_ERROR',
+    );
+
+    // Reject modifying/disabling super_admin even without actorUserId or via superAdmin self
+    await assert.rejects(
+      () => userRepo.updateAdminUserFields(superAdmin.id, { isActive: false }),
+      (err: unknown) =>
+        err instanceof AppError && err.statusCode === 403 && err.code === 'FORBIDDEN',
+    );
+    await assert.rejects(
+      () =>
+        userRepo.updateAdminUserFields(superAdmin.id, { role: 'member' }, undefined, {
+          actorUserId: adminActor.id,
+        }),
+      (err: unknown) =>
+        err instanceof AppError && err.statusCode === 403 && err.code === 'FORBIDDEN',
+    );
+
+    // Reject self-modification when actorUserId === targetId
+    await assert.rejects(
+      () =>
+        userRepo.updateAdminUserFields(adminActor.id, { isActive: false }, undefined, {
+          actorUserId: adminActor.id,
+        }),
+      (err: unknown) =>
+        err instanceof AppError &&
+        err.statusCode === 409 &&
+        err.code === 'SELF_MODIFICATION_FORBIDDEN',
+    );
+
+    // Ordinary admin cannot promote/demote roles; member cannot perform admin updates
+    await assert.rejects(
+      () =>
+        userRepo.updateAdminUserFields(memberTarget.id, { role: 'admin' }, undefined, {
+          actorUserId: adminActor.id,
+        }),
+      (err: unknown) =>
+        err instanceof AppError && err.statusCode === 403 && err.code === 'FORBIDDEN',
+    );
+    await assert.rejects(
+      () =>
+        userRepo.updateAdminUserFields(adminActor.id, { isActive: false }, undefined, {
+          actorUserId: memberTarget.id,
+        }),
+      (err: unknown) =>
+        err instanceof AppError && err.statusCode === 403 && err.code === 'FORBIDDEN',
+    );
+
+    // Super admin deactivating target member atomically revokes their active refresh tokens
+    const deactivated = await userRepo.updateAdminUserFields(
+      memberTarget.id,
+      { isActive: false },
+      undefined,
+      { actorUserId: superAdmin.id },
+    );
+    assert.ok(deactivated);
+    assert.equal(deactivated.isActive, false);
+
+    const revokedSession = await tokenRepo.findByTokenHash(
+      sha256Hex('member-active-token-hash'),
+    );
+    assert.ok(revokedSession && revokedSession.revokedAt !== null);
+    assert.equal(memberSession.userId, memberTarget.id);
+    assert.equal((await userRepo.findById(superAdmin.id))?.role, 'super_admin');
   });
 
   void it('enforces deferred project ownership consistency triggers, atomic transfers, per-owner project uniqueness, and least-privilege membership isolation', async () => {
@@ -411,10 +552,64 @@ void describe('Phase 2 DB Integration — Users, Refresh-Token Families, Ownersh
     assert.equal(await memberRepo.getMemberRole(projectA.id, ownerA.id), 'editor');
     assert.equal(await memberRepo.getMemberRole(projectA.id, userB.id), 'owner');
 
-    // 12. Deleting a user who still owns a project is blocked by fk_projects_owner_id ON DELETE RESTRICT
+    // 12. A4.1: Unauthorized replaceProject / updateProject by non-member, outsider global admin, viewer, or editor must fail BEFORE mutating DB
+    const outsiderUser = await userRepo.createUser({
+      name: 'Outsider Admin',
+      email: 'outsider.admin@example.com',
+      passwordHash: pw,
+      role: 'admin',
+    });
+    const viewerUser = await userRepo.createUser({
+      name: 'Viewer User',
+      email: 'viewer.proj@example.com',
+      passwordHash: pw,
+      role: 'member',
+    });
+    await memberRepo.addMember(projectA.id, viewerUser.id, 'viewer');
+    // At this moment userB is owner and ownerA was demoted to editor in step 11.
+    for (const unauthorizedActorId of [outsiderUser.id, viewerUser.id, ownerA.id]) {
+      await assert.rejects(
+        () =>
+          projectRepo.replaceProject(projectA.id, unauthorizedActorId, {
+            name: 'Hijacked Name',
+            description: 'Unauthorized overwrite attempt',
+            status: 'archived',
+          }),
+        (err: unknown) =>
+          err instanceof AppError && err.statusCode === 403 && err.code === 'FORBIDDEN',
+      );
+      await assert.rejects(
+        () =>
+          projectRepo.updateProject(projectA.id, unauthorizedActorId, {
+            status: 'archived',
+          }),
+        (err: unknown) =>
+          err instanceof AppError && err.statusCode === 403 && err.code === 'FORBIDDEN',
+      );
+    }
+
+    const unchangedProject = await projectRepo.findProjectByIdForUser(
+      projectA.id,
+      userB.id,
+    );
+    assert.ok(unchangedProject);
+    assert.equal(unchangedProject.name, 'Atlas Platform');
+    assert.equal(unchangedProject.status, 'active');
+
+    // Authorized owner can update & replace cleanly
+    const updatedByOwner = await projectRepo.updateProject(projectA.id, userB.id, {
+      description: 'Updated by verified owner',
+    });
+    assert.ok(updatedByOwner);
+    assert.equal(updatedByOwner.description, 'Updated by verified owner');
+
+    // 13. Deleting a user who still owns a project is blocked by fk_projects_owner_id ON DELETE RESTRICT
     await assert.rejects(
       () => ctx.testPool.query('DELETE FROM users WHERE id = $1;', [userB.id]),
-      isForeignKeyConstraintError,
+      (err: unknown) =>
+        isForeignKeyConstraintError(err) &&
+        mapErrorToApiResponse(err).statusCode === 400 &&
+        mapErrorToApiResponse(err).body.error.code === 'VALIDATION_ERROR',
     );
   });
 });

@@ -1,4 +1,4 @@
-import type { PaginationQueryParams } from './pagination.js';
+import type { PaginationMeta, PaginationQueryParams } from './pagination.js';
 
 /**
  * Persistent user-specific notification DTOs for offline & real-time delivery.
@@ -39,6 +39,14 @@ export interface NotificationQueryParams extends PaginationQueryParams {
   unreadOnly?: boolean;
 }
 
+export interface NotificationListMeta extends PaginationMeta {
+  unreadCount: number;
+}
+
 export interface NotificationUnreadSummary {
   unreadCount: number;
+}
+
+export interface MarkAllNotificationsReadPayload {
+  updatedCount: number;
 }

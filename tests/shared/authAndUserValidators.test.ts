@@ -3,9 +3,15 @@ import { describe, it } from 'node:test';
 
 import {
   validateAdminUpdateUserInput,
+  validateAdminUsersQuery,
+  validateChangePasswordInput,
   validateLoginInput,
   validateRegisterInput,
+  validateStrongPassword,
   validateUpdateProfileInput,
+  validateUpdateProfileNameInput,
+  validateUpdateUserRoleInput,
+  validateUpdateUserStatusInput,
   validateUserSearchQuery,
 } from '@ransora/shared';
 
@@ -83,6 +89,7 @@ void describe('Authentication & user input validators', () => {
     assert.equal(validateAdminUpdateUserInput({}).valid, false);
     assert.equal(validateAdminUpdateUserInput({ isActive: 'true' }).valid, false);
     assert.equal(validateAdminUpdateUserInput({ role: 'owner' }).valid, false);
+    assert.equal(validateAdminUpdateUserInput({ role: 'super_admin' }).valid, false);
 
     const validAdminPatch = validateAdminUpdateUserInput({
       role: 'admin',
@@ -97,5 +104,90 @@ void describe('Authentication & user input validators', () => {
     }
 
     assert.equal(validateUserSearchQuery({ limit: '50' }).valid, false);
+  });
+
+  void it('validates admin user listing filters and pagination bounds cleanly', () => {
+    const parsed = validateAdminUsersQuery({
+      role: 'admin',
+      isActive: 'false',
+      limit: '15',
+      page: '2',
+    });
+    assert.equal(parsed.valid, true);
+    if (parsed.valid) {
+      assert.deepEqual(parsed.value, {
+        role: 'admin',
+        isActive: false,
+        limit: 15,
+        page: 2,
+      });
+    }
+
+    assert.equal(validateAdminUsersQuery({}).valid, true);
+    assert.equal(validateAdminUsersQuery({ role: 'owner' }).valid, false);
+    assert.equal(validateAdminUsersQuery({ isActive: 'maybe' }).valid, false);
+    assert.equal(validateAdminUsersQuery({ page: '1', offset: '0' }).valid, false);
+    assert.equal(validateAdminUsersQuery({ limit: '101' }).valid, false);
+
+    const superAdminQuery = validateAdminUsersQuery({ role: 'super_admin' });
+    assert.equal(superAdminQuery.valid, true);
+  });
+
+  void it('rejects role overrides on public registration and validates password change / role update inputs', () => {
+    for (const attemptedRole of ['member', 'admin', 'super_admin']) {
+      const regWithRole = validateRegisterInput({
+        name: 'Privilege Escalator',
+        email: 'escalator@example.com',
+        password: 'ValidPassword123',
+        role: attemptedRole,
+      });
+      assert.equal(regWithRole.valid, false);
+    }
+
+    assert.equal(
+      validateChangePasswordInput({
+        currentPassword: 'OldPassword123',
+        newPassword: 'OldPassword123',
+      }).valid,
+      false,
+    );
+    assert.equal(
+      validateChangePasswordInput({
+        currentPassword: 'OldPassword123',
+        newPassword: 'short',
+      }).valid,
+      false,
+    );
+    assert.equal(
+      validateChangePasswordInput({
+        currentPassword: 'OldPassword123',
+        newPassword: 'NewStrongPassword123',
+      }).valid,
+      true,
+    );
+
+    assert.equal(validateUpdateUserRoleInput({ role: 'super_admin' }).valid, false);
+    assert.equal(validateUpdateUserRoleInput({ role: 'owner' }).valid, false);
+    assert.equal(validateUpdateUserRoleInput({}).valid, false);
+    assert.equal(validateUpdateUserRoleInput({ role: 'admin' }).valid, true);
+    assert.equal(validateUpdateUserRoleInput({ role: 'member' }).valid, true);
+
+    assert.equal(validateStrongPassword('short').valid, false);
+    assert.equal(validateStrongPassword('        ').valid, false);
+    assert.equal(validateStrongPassword('ValidRecoveryPass!2026').valid, true);
+
+    assert.equal(validateUpdateProfileNameInput({ name: 'X' }).valid, false);
+    assert.deepEqual(validateUpdateProfileNameInput({ name: '  Ada Lovelace ' }), {
+      valid: true,
+      value: { name: 'Ada Lovelace' },
+      errors: [],
+    });
+
+    assert.equal(validateUpdateUserStatusInput({ isActive: 'false' }).valid, false);
+    assert.deepEqual(validateUpdateUserStatusInput({ isActive: false }), {
+      valid: true,
+      value: { isActive: false },
+      errors: [],
+    });
   });
 });

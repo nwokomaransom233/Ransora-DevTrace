@@ -1,12 +1,15 @@
 import {
   isTaskPriority,
   isTaskStatus,
+  type SanitizedAssignTaskPayload,
   type SanitizedTaskPatchPayload,
   type SanitizedTaskPayload,
+  type SanitizedUpdateTaskStatusPayload,
   TASK_PRIORITIES,
   TASK_STATUSES,
   type TaskFilterParams,
   type TaskPriority,
+  type TaskSearchQueryParams,
   type TaskStatus,
   type TaskSummaryQueryParams,
 } from '../contracts/task.js';
@@ -263,20 +266,12 @@ export function validatePatchTask(
   };
 }
 
-/**
- * Validates query string parameters for `GET /api/tasks`.
- */
-export function validateTaskQuery(query: unknown): ValidationResult<TaskFilterParams> {
-  if (!isPlainObject(query)) {
-    return {
-      valid: false,
-      errors: ['Query parameters must be an object.'],
-    };
-  }
-
-  const errors: string[] = [];
+function parseCommonTaskFilters(
+  query: Record<string, unknown>,
+  errors: string[],
+): Omit<TaskFilterParams, 'search'> {
   const pagination = parsePaginationQueryParams(query, errors);
-  const filters: TaskFilterParams = { ...pagination };
+  const filters: Omit<TaskFilterParams, 'search'> = { ...pagination };
 
   const rawStatus = query.status;
   if (rawStatus !== undefined && rawStatus !== '') {
@@ -316,6 +311,23 @@ export function validateTaskQuery(query: unknown): ValidationResult<TaskFilterPa
     }
   }
 
+  return filters;
+}
+
+/**
+ * Validates query string parameters for `GET /api/tasks`.
+ */
+export function validateTaskQuery(query: unknown): ValidationResult<TaskFilterParams> {
+  if (!isPlainObject(query)) {
+    return {
+      valid: false,
+      errors: ['Query parameters must be an object.'],
+    };
+  }
+
+  const errors: string[] = [];
+  const filters: TaskFilterParams = { ...parseCommonTaskFilters(query, errors) };
+
   const rawSearch = query.search;
   if (rawSearch !== undefined) {
     if (typeof rawSearch !== 'string') {
@@ -337,6 +349,119 @@ export function validateTaskQuery(query: unknown): ValidationResult<TaskFilterPa
   return {
     valid: true,
     value: filters,
+    errors: [],
+  };
+}
+
+/**
+ * Validates query string parameters for `GET /api/tasks/search`.
+ */
+export function validateTaskSearchQuery(
+  query: unknown,
+): ValidationResult<TaskSearchQueryParams> {
+  if (!isPlainObject(query)) {
+    return {
+      valid: false,
+      errors: ['Query parameters must be an object.'],
+    };
+  }
+
+  const errors: string[] = [];
+  const commonFilters = parseCommonTaskFilters(query, errors);
+
+  const rawTerm = query.q !== undefined ? query.q : query.search;
+  let searchText = '';
+  if (typeof rawTerm !== 'string' || rawTerm.trim() === '') {
+    errors.push('Search query (q or search) is required.');
+  } else {
+    const trimmed = rawTerm.trim();
+    if (trimmed.length > TASK_SEARCH_MAX_LENGTH) {
+      errors.push(`search must not exceed ${TASK_SEARCH_MAX_LENGTH} characters.`);
+    } else {
+      searchText = trimmed;
+    }
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
+
+  return {
+    valid: true,
+    value: {
+      ...commonFilters,
+      query: searchText,
+    },
+    errors: [],
+  };
+}
+
+/**
+ * Validates payload for `PATCH /api/tasks/:id/status`.
+ */
+export function validateUpdateTaskStatus(
+  input: unknown,
+): ValidationResult<SanitizedUpdateTaskStatusPayload> {
+  if (!isPlainObject(input)) {
+    return {
+      valid: false,
+      errors: ['Request payload must be a plain JSON object.'],
+    };
+  }
+
+  if (!isTaskStatus(input.status)) {
+    return {
+      valid: false,
+      errors: [`status must be one of: ${TASK_STATUSES.join(', ')}.`],
+    };
+  }
+
+  return {
+    valid: true,
+    value: { status: input.status },
+    errors: [],
+  };
+}
+
+/**
+ * Validates payload for `PATCH /api/tasks/:id/assignee`.
+ * Allows `assigneeId: null` to explicitly unassign a task.
+ */
+export function validateAssignTask(
+  input: unknown,
+): ValidationResult<SanitizedAssignTaskPayload> {
+  if (!isPlainObject(input)) {
+    return {
+      valid: false,
+      errors: ['Request payload must be a plain JSON object.'],
+    };
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(input, 'assigneeId')) {
+    return {
+      valid: false,
+      errors: ['assigneeId field is required (positive integer or null).'],
+    };
+  }
+
+  if (input.assigneeId === null) {
+    return {
+      valid: true,
+      value: { assigneeId: null },
+      errors: [],
+    };
+  }
+
+  if (!isPositiveSafeInteger(input.assigneeId)) {
+    return {
+      valid: false,
+      errors: ['assigneeId must be a positive integer or null.'],
+    };
+  }
+
+  return {
+    valid: true,
+    value: { assigneeId: input.assigneeId },
     errors: [],
   };
 }

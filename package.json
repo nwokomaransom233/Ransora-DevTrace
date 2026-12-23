@@ -27,6 +27,8 @@
     "db:migrate:test": "node server/db/migrate.ts --target=test",
     "db:seed": "node server/db/seeds/seedInitialData.ts",
     "db:verify": "node server/db/verifySchema.ts",
+    "auth:bootstrap-super-admin": "node server/db/bootstrapSuperAdmin.ts",
+    "auth:recover-super-admin": "node server/db/recoverSuperAdmin.ts",
     "typecheck:shared": "npm run typecheck --workspace=@ransora/shared",
     "typecheck:server": "npm run build:shared && npm run typecheck --workspace=@ransora/server",
     "typecheck:client": "npm run build:shared && npm run typecheck --workspace=@ransora/client",
@@ -48,6 +50,7 @@
     "eslint": "^9.39.4",
     "globals": "^17.0.0",
     "prettier": "^3.8.1",
+    "socket.io-client": "^4.8.4",
     "typescript": "^5.8.2",
     "typescript-eslint": "^8.56.1"
   }

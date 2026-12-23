@@ -11,6 +11,7 @@ export const USER_SEARCH_MAX_LENGTH = 80;
 export const PROJECT_NAME_MIN_LENGTH = 2;
 export const PROJECT_NAME_MAX_LENGTH = 80;
 export const PROJECT_DESCRIPTION_MAX_LENGTH = 500;
+export const PROJECT_SEARCH_MAX_LENGTH = 80;
 export const DEFAULT_PROJECT_STATUS: ProjectStatus = 'active';
 
 export const TASK_TITLE_MIN_LENGTH = 3;

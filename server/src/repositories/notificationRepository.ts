@@ -69,6 +69,15 @@ export interface NotificationRepository {
     tx?: PrismaExecutor,
   ): Promise<{ items: Notification[]; meta: PaginationMeta; unreadCount: number }>;
   countUnreadForRecipient(recipientId: number, tx?: PrismaExecutor): Promise<number>;
+  findRecipientIdById(
+    notificationId: number,
+    tx?: PrismaExecutor,
+  ): Promise<number | null>;
+  findByIdForRecipient(
+    notificationId: number,
+    recipientId: number,
+    tx?: PrismaExecutor,
+  ): Promise<Notification | null>;
   markAsReadForRecipient(
     notificationId: number,
     recipientId: number,
@@ -151,6 +160,34 @@ export function createNotificationRepository(
           readAt: null,
         },
       });
+    },
+
+    async findRecipientIdById(
+      notificationId: number,
+      tx?: PrismaExecutor,
+    ): Promise<number | null> {
+      const db = resolveDb(resolvePrisma, tx);
+      const row = await db.notification.findUnique({
+        where: { id: notificationId },
+        select: { recipientId: true },
+      });
+      return row ? row.recipientId : null;
+    },
+
+    async findByIdForRecipient(
+      notificationId: number,
+      recipientId: number,
+      tx?: PrismaExecutor,
+    ): Promise<Notification | null> {
+      const db = resolveDb(resolvePrisma, tx);
+      const row = await db.notification.findFirst({
+        where: {
+          id: notificationId,
+          recipientId,
+        },
+        include: NOTIFICATION_INCLUDE,
+      });
+      return row ? mapNotification(row) : null;
     },
 
     async markAsReadForRecipient(

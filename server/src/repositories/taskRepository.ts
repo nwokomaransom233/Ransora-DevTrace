@@ -72,6 +72,14 @@ function mapTask(record: PrismaTaskJoinedRow): Task {
   };
 }
 
+export interface TaskOwnershipInfo {
+  readonly id: number;
+  readonly projectId: number;
+  readonly createdById: number;
+  readonly assigneeId: number | null;
+  readonly status: TaskStatus;
+}
+
 export interface TaskRepository {
   getTaskSummaryForUser(
     userId: number,
@@ -93,6 +101,11 @@ export interface TaskRepository {
     userId: number,
     tx?: PrismaExecutor,
   ): Promise<Task | null>;
+  findTaskOwnershipInfo(
+    taskId: number,
+    tx?: PrismaExecutor,
+    options?: { readonly lockForUpdate?: boolean },
+  ): Promise<TaskOwnershipInfo | null>;
   createTask(
     createdById: number,
     input: SanitizedTaskPayload,
@@ -205,25 +218,29 @@ export function createTaskRepository(
 
       if (filters.search !== undefined && filters.search.trim().length > 0) {
         const parsedSearch = buildFullTextSearchQuery(filters.search);
-        if (parsedSearch.tsQueryExpression !== null) {
-          // Uses GIN index `idx_tasks_fts_gin` on English tsvector(title || ' ' || description)
-          const matchedRows = await db.$queryRaw<Array<{ id: number }>>`
-            SELECT t.id
-            FROM tasks t
-            INNER JOIN project_members pm
-              ON pm.project_id = t.project_id AND pm.user_id = ${userId}
-            WHERE to_tsvector('english', COALESCE(t.title, '') || ' ' || COALESCE(t.description, ''))
-                  @@ to_tsquery('english', ${parsedSearch.tsQueryExpression});
-          `;
-          const matchingIds = matchedRows.map((row) => row.id);
-          if (matchingIds.length === 0) {
-            return {
-              items: [],
-              meta: buildPaginationMeta(0, 0, limit, offset),
-            };
-          }
-          conditions.push({ id: { in: matchingIds } });
+        if (parsedSearch.tsQueryExpression === null) {
+          return {
+            items: [],
+            meta: buildPaginationMeta(0, 0, limit, offset),
+          };
         }
+        // Uses GIN index `idx_tasks_fts_gin` on English tsvector(title || ' ' || description)
+        const matchedRows = await db.$queryRaw<Array<{ id: number }>>`
+          SELECT t.id
+          FROM tasks t
+          INNER JOIN project_members pm
+            ON pm.project_id = t.project_id AND pm.user_id = ${userId}
+          WHERE to_tsvector('english', COALESCE(t.title, '') || ' ' || COALESCE(t.description, ''))
+                @@ to_tsquery('english', ${parsedSearch.tsQueryExpression});
+        `;
+        const matchingIds = matchedRows.map((row) => row.id);
+        if (matchingIds.length === 0) {
+          return {
+            items: [],
+            meta: buildPaginationMeta(0, 0, limit, offset),
+          };
+        }
+        conditions.push({ id: { in: matchingIds } });
       }
 
       const where: Prisma.TaskWhereInput = { AND: conditions };
@@ -297,6 +314,59 @@ export function createTaskRepository(
       });
 
       return record ? mapTask(record) : null;
+    },
+
+    async findTaskOwnershipInfo(
+      taskId: number,
+      tx?: PrismaExecutor,
+      options: { readonly lockForUpdate?: boolean } = {},
+    ): Promise<TaskOwnershipInfo | null> {
+      const db = resolveDb(resolvePrisma, tx);
+      if (options.lockForUpdate) {
+        const rows = await db.$queryRaw<
+          Array<{
+            id: number;
+            project_id: number;
+            created_by_id: number;
+            assignee_id: number | null;
+            status: string;
+          }>
+        >`
+          SELECT id, project_id, created_by_id, assignee_id, status
+          FROM tasks
+          WHERE id = ${taskId}
+          LIMIT 1
+          FOR UPDATE;
+        `;
+        const row = rows[0];
+        if (!row) {
+          return null;
+        }
+        return {
+          id: row.id,
+          projectId: row.project_id,
+          createdById: row.created_by_id,
+          assigneeId: row.assignee_id,
+          status: row.status as TaskStatus,
+        };
+      }
+
+      const row = await db.task.findUnique({
+        where: { id: taskId },
+        select: {
+          id: true,
+          projectId: true,
+          createdById: true,
+          assigneeId: true,
+          status: true,
+        },
+      });
+      return row
+        ? {
+            ...row,
+            status: row.status as TaskStatus,
+          }
+        : null;
     },
 
     async createTask(

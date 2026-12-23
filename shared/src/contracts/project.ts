@@ -86,4 +86,18 @@ export interface SanitizedProjectPatchPayload {
 
 export interface ProjectFilterParams {
   status?: ProjectStatus;
+  search?: string;
+}
+
+export interface ProjectSearchQueryParams {
+  query: string;
+  status?: ProjectStatus;
+}
+
+export interface TransferProjectOwnershipInput {
+  newOwnerId: number;
+}
+
+export interface SanitizedTransferOwnershipPayload {
+  newOwnerId: number;
 }

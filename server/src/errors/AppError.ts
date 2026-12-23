@@ -172,10 +172,45 @@ export function isPgUnavailableError(error: unknown): boolean {
   );
 }
 
+function getPostgresErrorInternalMessage(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'meta' in error) {
+    const meta = (error as { meta?: Record<string, unknown> }).meta;
+    const adapterCause = (
+      meta?.driverAdapterError as { cause?: { originalMessage?: unknown } } | undefined
+    )?.cause;
+    if (typeof adapterCause?.originalMessage === 'string') {
+      return adapterCause.originalMessage;
+    }
+  }
+
+  if (error instanceof Error) {
+    return error.message;
+  }
+
+  return undefined;
+}
+
+const USER_FOREIGN_KEY_CONSTRAINTS = new Set([
+  'fk_projects_owner_id',
+  'fk_project_members_user_id',
+  'fk_tasks_created_by_id',
+  'fk_refresh_tokens_user_id',
+  'fk_notifications_recipient_id',
+  'fk_notifications_actor_id',
+]);
+
+const PROJECT_FOREIGN_KEY_CONSTRAINTS = new Set([
+  'fk_project_members_project_id',
+  'fk_notifications_project_id',
+]);
+
 function mapUniqueErrorCode(error: unknown): ApiErrorCode {
   const constraint = getPostgresErrorConstraint(error);
   if (constraint === 'uq_users_email_lower') {
     return 'EMAIL_CONFLICT';
+  }
+  if (constraint === 'uq_users_single_super_admin') {
+    return 'SUPER_ADMIN_ALREADY_EXISTS';
   }
   if (
     constraint === 'project_members_pkey' ||
@@ -183,7 +218,135 @@ function mapUniqueErrorCode(error: unknown): ApiErrorCode {
   ) {
     return 'MEMBER_ALREADY_EXISTS';
   }
-  return 'PROJECT_NAME_CONFLICT';
+  if (constraint === 'uq_projects_owner_name_lower') {
+    return 'PROJECT_NAME_CONFLICT';
+  }
+  return 'VALIDATION_ERROR';
+}
+
+function extractConstraintFromMessage(internalMsg: string): string | undefined {
+  const match = /violates (?:foreign key|unique) constraint "([^"]+)"/i.exec(internalMsg);
+  return match?.[1];
+}
+
+function mapForeignKeyErrorResponse(error: unknown): {
+  statusCode: number;
+  body: ApiErrorResponse;
+} {
+  const internalMsg = getPostgresErrorInternalMessage(error) ?? '';
+  const constraint =
+    getPostgresErrorConstraint(error) ?? extractConstraintFromMessage(internalMsg);
+
+  if (constraint === 'fk_tasks_project_assignee') {
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Task assignee must be a member of the target project.',
+        },
+      },
+    };
+  }
+
+  if (constraint === 'fk_notifications_project_task') {
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message:
+            'Notification task reference does not belong to the specified project.',
+        },
+      },
+    };
+  }
+
+  if (constraint === 'fk_tasks_project_id') {
+    const isProjectDeleteRestrict =
+      /update or delete on table "projects"|still referenced from table "tasks"/i.test(
+        internalMsg,
+      );
+
+    if (isProjectDeleteRestrict) {
+      return {
+        statusCode: 409,
+        body: {
+          success: false,
+          error: {
+            code: 'PROJECT_HAS_TASKS',
+            message: 'Cannot delete project because tasks are still assigned to it.',
+          },
+        },
+      };
+    }
+
+    return {
+      statusCode: 404,
+      body: {
+        success: false,
+        error: {
+          code: 'PROJECT_NOT_FOUND',
+          message: 'The referenced project does not exist.',
+        },
+      },
+    };
+  }
+
+  if (constraint !== undefined && PROJECT_FOREIGN_KEY_CONSTRAINTS.has(constraint)) {
+    return {
+      statusCode: 404,
+      body: {
+        success: false,
+        error: {
+          code: 'PROJECT_NOT_FOUND',
+          message: 'The referenced project does not exist.',
+        },
+      },
+    };
+  }
+
+  if (constraint !== undefined && USER_FOREIGN_KEY_CONSTRAINTS.has(constraint)) {
+    const isUserDeleteRestrict =
+      /update or delete on table "users"|still referenced from table/i.test(internalMsg);
+
+    if (isUserDeleteRestrict) {
+      return {
+        statusCode: 400,
+        body: {
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Cannot delete user while owned projects or authored tasks exist.',
+          },
+        },
+      };
+    }
+
+    return {
+      statusCode: 404,
+      body: {
+        success: false,
+        error: {
+          code: 'USER_NOT_FOUND',
+          message: 'The referenced user does not exist.',
+        },
+      },
+    };
+  }
+
+  return {
+    statusCode: 400,
+    body: {
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Operation references a missing or incompatible related record.',
+      },
+    },
+  };
 }
 
 /**
@@ -222,16 +385,7 @@ export function mapErrorToApiResponse(error: unknown): {
   }
 
   if (isForeignKeyConstraintError(error)) {
-    return {
-      statusCode: 409,
-      body: {
-        success: false,
-        error: {
-          code: 'PROJECT_HAS_TASKS',
-          message: 'Operation violates a relational foreign-key constraint.',
-        },
-      },
-    };
+    return mapForeignKeyErrorResponse(error);
   }
 
   if (isRecordNotFoundError(error)) {

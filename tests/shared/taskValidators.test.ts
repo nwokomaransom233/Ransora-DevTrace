@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  validateAssignTask,
   validateCreateTask,
   validatePatchTask,
   validateTaskQuery,
+  validateTaskSearchQuery,
   validateTaskSummaryQuery,
+  validateUpdateTaskStatus,
 } from '@ransora/shared';
 
 void describe('Task validators (relational assigneeId & pagination)', () => {
@@ -84,5 +87,32 @@ void describe('Task validators (relational assigneeId & pagination)', () => {
     assert.equal(validateTaskQuery({ assigneeId: 'abc' }).valid, false);
     assert.equal(validateTaskSummaryQuery({ projectId: '1' }).valid, true);
     assert.equal(validateTaskSummaryQuery({ projectId: '0' }).valid, false);
+
+    assert.equal(validateTaskSearchQuery({}).valid, false);
+    assert.equal(validateTaskSearchQuery({ q: '  ' }).valid, false);
+    assert.deepEqual(
+      validateTaskSearchQuery({ q: '  jwt auth ', projectId: '4', limit: '10' }),
+      {
+        valid: true,
+        value: { query: 'jwt auth', projectId: 4, limit: 10 },
+        errors: [],
+      },
+    );
+
+    assert.equal(validateUpdateTaskStatus({ status: 'in-review' }).valid, true);
+    assert.equal(validateUpdateTaskStatus({ status: 'invalid' }).valid, false);
+
+    assert.equal(validateAssignTask({}).valid, false);
+    assert.deepEqual(validateAssignTask({ assigneeId: null }), {
+      valid: true,
+      value: { assigneeId: null },
+      errors: [],
+    });
+    assert.deepEqual(validateAssignTask({ assigneeId: 9 }), {
+      valid: true,
+      value: { assigneeId: 9 },
+      errors: [],
+    });
+    assert.equal(validateAssignTask({ assigneeId: 'bad' }).valid, false);
   });
 });

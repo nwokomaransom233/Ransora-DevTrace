@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import type { GlobalRole, UserPublic } from '@ransora/shared';
+
 import { getPrismaClient } from '../config/prisma.ts';
 import type { PrismaClient } from '../generated/prisma/client.ts';
 import { type PrismaExecutor, resolveDb, runInTransaction } from './repositoryUtils.ts';
@@ -37,6 +39,7 @@ export type RotateRefreshTokenResult =
   | {
       readonly status: 'rotated';
       readonly token: RefreshTokenMetadata;
+      readonly user: UserPublic;
       readonly previousTokenId: number;
     }
   | {
@@ -46,8 +49,35 @@ export type RotateRefreshTokenResult =
       readonly revokedCount: number;
     }
   | {
+      readonly status: 'account_disabled';
+      readonly userId: number;
+      readonly revokedCount: number;
+    }
+  | {
       readonly status: 'invalid' | 'expired';
     };
+
+interface LockedRefreshTokenUserRow {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+  is_active: boolean;
+  created_at: Date;
+  updated_at: Date;
+}
+
+function mapLockedUserRow(row: LockedRefreshTokenUserRow): UserPublic {
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    role: row.role as GlobalRole,
+    isActive: row.is_active,
+    createdAt: row.created_at.toISOString(),
+    updatedAt: row.updated_at.toISOString(),
+  };
+}
 
 const REFRESH_TOKEN_SAFE_SELECT = {
   id: true,
@@ -162,6 +192,34 @@ export function createRefreshTokenRepository(
       input: RotateRefreshTokenInput,
     ): Promise<RotateRefreshTokenResult> {
       return runInTransaction(resolvePrisma, async (tx) => {
+        // Unlocked immutable user_id lookup so lock acquisition strictly preserves global
+        // lock order (Tier 1: users FOR UPDATE -> Tier 2: refresh_tokens FOR UPDATE),
+        // preventing AB-BA deadlocks with changePassword / admin account updates.
+        const ownerLookupRows = await tx.$queryRaw<Array<{ user_id: number }>>`
+          SELECT user_id
+          FROM refresh_tokens
+          WHERE token_hash = ${input.presentedTokenHash}
+          LIMIT 1;
+        `;
+
+        const ownerLookup = ownerLookupRows[0];
+        if (!ownerLookup) {
+          return { status: 'invalid' };
+        }
+
+        const userRows = await tx.$queryRaw<LockedRefreshTokenUserRow[]>`
+          SELECT id, name, email, role, is_active, created_at, updated_at
+          FROM users
+          WHERE id = ${ownerLookup.user_id}
+          LIMIT 1
+          FOR UPDATE;
+        `;
+
+        const userRow = userRows[0];
+        if (!userRow) {
+          return { status: 'invalid' };
+        }
+
         const lockedRows = await tx.$queryRaw<LockedRefreshTokenRow[]>`
           SELECT id, user_id, family_id::text AS family_id, expires_at, revoked_at, replaced_by_id, user_agent, created_at
           FROM refresh_tokens
@@ -175,6 +233,20 @@ export function createRefreshTokenRepository(
         }
 
         const now = new Date();
+
+        if (!userRow.is_active) {
+          const revoked = await tx.$executeRaw`
+            UPDATE refresh_tokens
+            SET revoked_at = ${now}
+            WHERE user_id = ${userRow.id}
+              AND revoked_at IS NULL;
+          `;
+          return {
+            status: 'account_disabled',
+            userId: userRow.id,
+            revokedCount: Number(revoked),
+          };
+        }
 
         if (current.revoked_at !== null) {
           const revoked = await tx.$executeRaw`
@@ -218,6 +290,7 @@ export function createRefreshTokenRepository(
         return {
           status: 'rotated',
           token: mapRefreshTokenRow(nextToken),
+          user: mapLockedUserRow(userRow),
           previousTokenId: current.id,
         };
       });

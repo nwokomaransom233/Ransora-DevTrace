@@ -39,3 +39,23 @@ export interface AuthSessionPayload {
 export interface LogoutConfirmationPayload {
   loggedOut: true;
 }
+
+export interface LogoutAllConfirmationPayload {
+  loggedOut: true;
+  revokedCount: number;
+}
+
+export interface ChangePasswordInput {
+  currentPassword: string;
+  newPassword: string;
+}
+
+export interface SanitizedChangePasswordPayload {
+  currentPassword: string;
+  newPassword: string;
+}
+
+export interface ChangePasswordConfirmationPayload {
+  passwordChanged: true;
+  revokedSessionCount: number;
+}

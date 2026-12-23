@@ -81,6 +81,21 @@ export interface SanitizedUpdateProjectMemberRolePayload {
   role: AssignableProjectRole;
 }
 
+export interface ProjectPermissions {
+  readonly canRead: true;
+  readonly canEditTasks: boolean;
+  readonly canManageProject: boolean;
+  readonly canManageMembers: boolean;
+  readonly canTransferOwnership: boolean;
+}
+
+export interface ProjectMembershipSummary {
+  readonly projectId: number;
+  readonly userId: number;
+  readonly role: ProjectRole;
+  readonly permissions: ProjectPermissions;
+}
+
 export interface RemoveProjectMemberConfirmationPayload {
   projectId: number;
   userId: number;

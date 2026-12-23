@@ -1,15 +1,18 @@
 import {
+  type AdminUsersQueryParams,
+  type AppointableGlobalRole,
   buildPaginationMeta,
   escapeLikeWildcards,
   type GlobalRole,
+  isAppointableGlobalRole,
   type PaginationMeta,
-  type PaginationQueryParams,
   type UserPublic,
   type UserSearchQueryParams,
   type UserSummary,
 } from '@ransora/shared';
 
 import { getPrismaClient } from '../config/prisma.ts';
+import { AppError } from '../errors/AppError.ts';
 import type { Prisma, PrismaClient } from '../generated/prisma/client.ts';
 import {
   mapUserPublic,
@@ -17,6 +20,7 @@ import {
   normalizePagination,
   type PrismaExecutor,
   resolveDb,
+  runInTransaction,
   USER_PUBLIC_SELECT,
   USER_SUMMARY_SELECT,
 } from './repositoryUtils.ts';
@@ -29,14 +33,33 @@ export interface CreateUserRepoInput {
   readonly isActive?: boolean;
 }
 
-export interface ListUsersQueryParams extends PaginationQueryParams {
-  readonly role?: GlobalRole;
-  readonly isActive?: boolean;
-}
+export type ListUsersQueryParams = Readonly<AdminUsersQueryParams>;
 
 export interface InternalUserAuthRecord {
   readonly user: UserPublic;
   readonly passwordHash: string;
+}
+
+export interface CreateBootstrapSuperAdminInput {
+  readonly name: string;
+  readonly email: string;
+  readonly passwordHash: string;
+}
+
+export interface UpdateUserRoleAtomicInput {
+  readonly actorSuperAdminId: number;
+  readonly targetUserId: number;
+  readonly newRole: AppointableGlobalRole;
+}
+
+export interface UpdateUserRoleAtomicResult {
+  readonly previousRole: GlobalRole;
+  readonly user: UserPublic;
+  readonly changed: boolean;
+}
+
+export interface UpdateAdminUserFieldsOptions {
+  readonly actorUserId?: number;
 }
 
 interface RawUserPublicRow {
@@ -77,6 +100,10 @@ export interface UserRepository {
     id: number,
     tx?: PrismaExecutor,
   ): Promise<InternalUserAuthRecord | null>;
+  findAuthCredentialsByIdForUpdate(
+    id: number,
+    tx: PrismaExecutor,
+  ): Promise<InternalUserAuthRecord | null>;
   listUsers(
     params?: ListUsersQueryParams,
     tx?: PrismaExecutor,
@@ -93,9 +120,15 @@ export interface UserRepository {
   ): Promise<UserPublic | null>;
   updateAdminUserFields(
     id: number,
-    data: { role?: GlobalRole; isActive?: boolean },
+    data: { role?: AppointableGlobalRole; isActive?: boolean },
     tx?: PrismaExecutor,
+    options?: UpdateAdminUserFieldsOptions,
   ): Promise<UserPublic | null>;
+  countByRole(role: GlobalRole, tx?: PrismaExecutor): Promise<number>;
+  createBootstrapSuperAdmin(input: CreateBootstrapSuperAdminInput): Promise<UserPublic>;
+  updateUserRoleAtomic(
+    input: UpdateUserRoleAtomicInput,
+  ): Promise<UpdateUserRoleAtomicResult>;
 }
 
 /**
@@ -188,6 +221,27 @@ export function createUserRepository(
       return {
         user: mapUserPublic(row),
         passwordHash: row.passwordHash,
+      };
+    },
+
+    async findAuthCredentialsByIdForUpdate(
+      id: number,
+      tx: PrismaExecutor,
+    ): Promise<InternalUserAuthRecord | null> {
+      const rows = await tx.$queryRaw<RawUserAuthRow[]>`
+        SELECT id, name, email, password_hash, role, is_active, created_at, updated_at
+        FROM users
+        WHERE id = ${id}
+        LIMIT 1
+        FOR UPDATE;
+      `;
+      const row = rows[0];
+      if (!row) {
+        return null;
+      }
+      return {
+        user: mapRawUserPublic(row),
+        passwordHash: row.password_hash,
       };
     },
 
@@ -290,28 +344,262 @@ export function createUserRepository(
 
     async updateAdminUserFields(
       id: number,
-      data: { role?: GlobalRole; isActive?: boolean },
+      data: { role?: AppointableGlobalRole; isActive?: boolean },
       tx?: PrismaExecutor,
+      options?: UpdateAdminUserFieldsOptions,
     ): Promise<UserPublic | null> {
-      const db = resolveDb(resolvePrisma, tx);
-      const existing = await db.user.findUnique({
-        where: { id },
-        select: { id: true },
-      });
-      if (!existing) {
-        return null;
+      if (data.role !== undefined && !isAppointableGlobalRole(data.role)) {
+        throw new AppError(
+          400,
+          'VALIDATION_ERROR',
+          'Only admin or member roles may be assigned.',
+        );
       }
 
-      const updated = await db.user.update({
-        where: { id },
-        data: {
-          ...(data.role !== undefined ? { role: data.role } : {}),
-          ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
-          updatedAt: new Date(),
+      const actorUserId = options?.actorUserId;
+      if (actorUserId !== undefined && actorUserId === id) {
+        throw new AppError(
+          409,
+          'SELF_MODIFICATION_FORBIDDEN',
+          'Administrators cannot modify their own account status or role.',
+        );
+      }
+
+      return runInTransaction(
+        resolvePrisma,
+        async (trx) => {
+          const orderedLockIds =
+            actorUserId !== undefined ? [actorUserId, id].sort((a, b) => a - b) : [id];
+
+          const lockedRows = await trx.$queryRaw<RawUserPublicRow[]>`
+            SELECT id, name, email, role, is_active, created_at, updated_at
+            FROM users
+            WHERE id = ANY(${orderedLockIds}::int[])
+            ORDER BY id ASC
+            FOR UPDATE;
+          `;
+
+          let actorRow: RawUserPublicRow | undefined;
+          if (actorUserId !== undefined) {
+            actorRow = lockedRows.find((row) => row.id === actorUserId);
+            if (!actorRow) {
+              throw new AppError(
+                403,
+                'FORBIDDEN',
+                'You do not have permission to perform administrative user updates.',
+              );
+            }
+            if (!actorRow.is_active) {
+              throw new AppError(
+                403,
+                'ACCOUNT_DISABLED',
+                'Authenticated user account has been disabled.',
+              );
+            }
+            if (actorRow.role !== 'super_admin' && actorRow.role !== 'admin') {
+              throw new AppError(
+                403,
+                'FORBIDDEN',
+                'You do not have permission to perform administrative user updates.',
+              );
+            }
+            if (data.role !== undefined && actorRow.role !== 'super_admin') {
+              throw new AppError(
+                403,
+                'FORBIDDEN',
+                'Only the Super Administrator may appoint or revoke administrators.',
+              );
+            }
+          }
+
+          const targetRow = lockedRows.find((row) => row.id === id);
+          if (!targetRow) {
+            return null;
+          }
+
+          if (targetRow.role === 'super_admin') {
+            throw new AppError(
+              403,
+              'FORBIDDEN',
+              'The Super Administrator account cannot be modified through administrative update helpers.',
+            );
+          }
+
+          if (
+            actorRow !== undefined &&
+            actorRow.role === 'admin' &&
+            targetRow.role === 'admin'
+          ) {
+            throw new AppError(
+              403,
+              'FORBIDDEN',
+              'Administrators cannot modify peer Administrator accounts.',
+            );
+          }
+
+          const effectiveActive = data.isActive ?? targetRow.is_active;
+          if (data.role === 'admin' && !effectiveActive) {
+            throw new AppError(
+              400,
+              'VALIDATION_ERROR',
+              'Disabled user accounts cannot be promoted to Administrator.',
+            );
+          }
+
+          const updated = await trx.user.update({
+            where: { id },
+            data: {
+              ...(data.role !== undefined ? { role: data.role } : {}),
+              ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
+              updatedAt: new Date(),
+            },
+            select: USER_PUBLIC_SELECT,
+          });
+
+          if (data.isActive === false) {
+            const now = new Date();
+            await trx.$executeRaw`
+              UPDATE refresh_tokens
+              SET revoked_at = ${now}
+              WHERE user_id = ${id}
+                AND revoked_at IS NULL;
+            `;
+          }
+
+          return mapUserPublic(updated);
         },
-        select: USER_PUBLIC_SELECT,
+        tx,
+      );
+    },
+
+    async countByRole(role: GlobalRole, tx?: PrismaExecutor): Promise<number> {
+      const db = resolveDb(resolvePrisma, tx);
+      return db.user.count({
+        where: { role },
       });
-      return mapUserPublic(updated);
+    },
+
+    async createBootstrapSuperAdmin(
+      input: CreateBootstrapSuperAdminInput,
+    ): Promise<UserPublic> {
+      return runInTransaction(resolvePrisma, async (trx) => {
+        const existingSuperAdmin = await trx.$queryRaw<Array<{ id: number }>>`
+          SELECT id
+          FROM users
+          WHERE role = 'super_admin'
+          LIMIT 1
+          FOR UPDATE;
+        `;
+
+        if (existingSuperAdmin.length > 0) {
+          throw new AppError(
+            409,
+            'SUPER_ADMIN_ALREADY_EXISTS',
+            'A Super Administrator account already exists.',
+          );
+        }
+
+        const created = await trx.user.create({
+          data: {
+            name: input.name.trim(),
+            email: input.email.trim().toLowerCase(),
+            passwordHash: input.passwordHash,
+            role: 'super_admin',
+            isActive: true,
+          },
+          select: USER_PUBLIC_SELECT,
+        });
+
+        return mapUserPublic(created);
+      });
+    },
+
+    async updateUserRoleAtomic(
+      input: UpdateUserRoleAtomicInput,
+    ): Promise<UpdateUserRoleAtomicResult> {
+      if (input.actorSuperAdminId === input.targetUserId) {
+        throw new AppError(
+          409,
+          'SELF_MODIFICATION_FORBIDDEN',
+          'Super Administrator cannot modify their own account role.',
+        );
+      }
+
+      return runInTransaction(resolvePrisma, async (trx) => {
+        const orderedLockIds = [input.actorSuperAdminId, input.targetUserId].sort(
+          (a, b) => a - b,
+        );
+
+        const lockedRows = await trx.$queryRaw<RawUserPublicRow[]>`
+          SELECT id, name, email, role, is_active, created_at, updated_at
+          FROM users
+          WHERE id = ANY(${orderedLockIds}::int[])
+          ORDER BY id ASC
+          FOR UPDATE;
+        `;
+
+        const actorRow = lockedRows.find((row) => row.id === input.actorSuperAdminId);
+        if (!actorRow || actorRow.role !== 'super_admin') {
+          throw new AppError(
+            403,
+            'FORBIDDEN',
+            'Only the Super Administrator may appoint or revoke administrators.',
+          );
+        }
+
+        if (!actorRow.is_active) {
+          throw new AppError(
+            403,
+            'ACCOUNT_DISABLED',
+            'Authenticated user account has been disabled.',
+          );
+        }
+
+        const targetRow = lockedRows.find((row) => row.id === input.targetUserId);
+        if (!targetRow) {
+          throw new AppError(404, 'USER_NOT_FOUND', 'Target user was not found.');
+        }
+
+        if (targetRow.role === 'super_admin') {
+          throw new AppError(
+            403,
+            'FORBIDDEN',
+            'The Super Administrator role cannot be modified through this endpoint.',
+          );
+        }
+
+        if (input.newRole === 'admin' && !targetRow.is_active) {
+          throw new AppError(
+            400,
+            'VALIDATION_ERROR',
+            'Disabled user accounts cannot be promoted to Administrator.',
+          );
+        }
+
+        const previousRole = targetRow.role as GlobalRole;
+        if (previousRole === input.newRole) {
+          return {
+            previousRole,
+            user: mapRawUserPublic(targetRow),
+            changed: false,
+          };
+        }
+
+        const updated = await trx.user.update({
+          where: { id: targetRow.id },
+          data: {
+            role: input.newRole,
+            updatedAt: new Date(),
+          },
+          select: USER_PUBLIC_SELECT,
+        });
+
+        return {
+          previousRole,
+          user: mapUserPublic(updated),
+          changed: true,
+        };
+      });
     },
   };
 }

@@ -1,3 +1,5 @@
+import type { PaginationQueryParams } from './pagination.js';
+
 /**
  * Public User DTOs and global role definitions.
  *
@@ -5,15 +7,34 @@
  * such as password hashes or refresh-token hashes are never part of public DTOs.
  */
 
-export const GLOBAL_ROLES = ['admin', 'member'] as const;
+export const GLOBAL_ROLES = ['super_admin', 'admin', 'member'] as const;
 export type GlobalRole = (typeof GLOBAL_ROLES)[number];
 
 export const DEFAULT_GLOBAL_ROLE: GlobalRole = 'member';
 
+export const APPOINTABLE_GLOBAL_ROLES = ['admin', 'member'] as const;
+export type AppointableGlobalRole = (typeof APPOINTABLE_GLOBAL_ROLES)[number];
+
+export function isAppointableGlobalRole(value: unknown): value is AppointableGlobalRole {
+  return (
+    typeof value === 'string' &&
+    (APPOINTABLE_GLOBAL_ROLES as readonly string[]).includes(value)
+  );
+}
+
 export const GLOBAL_ROLE_LABELS: Readonly<Record<GlobalRole, string>> = {
+  super_admin: 'Super Admin',
   admin: 'Admin',
   member: 'Member',
 };
+
+export interface UpdateUserRoleInput {
+  role: AppointableGlobalRole;
+}
+
+export interface SanitizedUpdateUserRolePayload {
+  role: AppointableGlobalRole;
+}
 
 export interface GlobalRoleOption {
   readonly value: GlobalRole;
@@ -72,17 +93,38 @@ export interface SanitizedUpdateProfilePayload {
   newPassword?: string;
 }
 
+export interface UpdateProfileNameInput {
+  name: string;
+}
+
+export interface SanitizedUpdateProfileNamePayload {
+  name: string;
+}
+
+export interface UpdateUserStatusInput {
+  isActive: boolean;
+}
+
+export interface SanitizedUpdateUserStatusPayload {
+  isActive: boolean;
+}
+
 export interface AdminUpdateUserInput {
-  role?: GlobalRole;
+  role?: AppointableGlobalRole;
   isActive?: boolean;
 }
 
 export interface SanitizedAdminUpdateUserPayload {
-  role?: GlobalRole;
+  role?: AppointableGlobalRole;
   isActive?: boolean;
 }
 
 export interface UserSearchQueryParams {
   q?: string;
   limit?: number;
+}
+
+export interface AdminUsersQueryParams extends PaginationQueryParams {
+  role?: GlobalRole;
+  isActive?: boolean;
 }

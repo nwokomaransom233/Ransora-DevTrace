@@ -165,6 +165,26 @@ export interface TaskFilterParams extends PaginationQueryParams {
   search?: string;
 }
 
+export interface TaskSearchQueryParams extends Omit<TaskFilterParams, 'search'> {
+  query: string;
+}
+
+export interface UpdateTaskStatusInput {
+  status: TaskStatus;
+}
+
+export interface SanitizedUpdateTaskStatusPayload {
+  status: TaskStatus;
+}
+
+export interface AssignTaskInput {
+  assigneeId: number | null;
+}
+
+export interface SanitizedAssignTaskPayload {
+  assigneeId: number | null;
+}
+
 export interface TaskSummaryQueryParams {
   projectId?: number;
 }

@@ -5,7 +5,9 @@ import {
   validateCreateProject,
   validatePatchProject,
   validateProjectQuery,
+  validateProjectSearchQuery,
   validateReplaceProject,
+  validateTransferOwnership,
 } from '@ransora/shared';
 
 void describe('Project input & query validators', () => {
@@ -40,5 +42,42 @@ void describe('Project input & query validators', () => {
     assert.equal(validatePatchProject({ status: 'archived' }).valid, true);
     assert.equal(validateProjectQuery({ status: 'invalid' }).valid, false);
     assert.equal(validateProjectQuery({ status: 'active' }).valid, true);
+    assert.deepEqual(
+      validateProjectQuery({ status: 'active', search: '  core platform  ' }),
+      {
+        valid: true,
+        value: { status: 'active', search: 'core platform' },
+        errors: [],
+      },
+    );
+    assert.equal(validateProjectQuery({ search: 123 }).valid, false);
+    assert.equal(validateProjectQuery({ search: 'x'.repeat(81) }).valid, false);
+
+    assert.equal(validateProjectSearchQuery({}).valid, false);
+    assert.equal(validateProjectSearchQuery({ q: '   ' }).valid, false);
+    assert.equal(validateProjectSearchQuery({ q: 'x'.repeat(81) }).valid, false);
+    assert.deepEqual(validateProjectSearchQuery({ q: '  alpha  ', status: 'active' }), {
+      valid: true,
+      value: { query: 'alpha', status: 'active' },
+      errors: [],
+    });
+    assert.deepEqual(validateProjectSearchQuery({ search: 'beta' }), {
+      valid: true,
+      value: { query: 'beta' },
+      errors: [],
+    });
+  });
+
+  void it('validates project ownership transfer payloads strictly', () => {
+    const valid = validateTransferOwnership({ newOwnerId: 12 });
+    assert.equal(valid.valid, true);
+    if (valid.valid) {
+      assert.deepEqual(valid.value, { newOwnerId: 12 });
+    }
+
+    assert.equal(validateTransferOwnership(null).valid, false);
+    assert.equal(validateTransferOwnership({ newOwnerId: 0 }).valid, false);
+    assert.equal(validateTransferOwnership({ newOwnerId: -3 }).valid, false);
+    assert.equal(validateTransferOwnership({ newOwnerId: '12' }).valid, false);
   });
 });

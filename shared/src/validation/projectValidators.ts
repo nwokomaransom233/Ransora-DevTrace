@@ -2,9 +2,11 @@ import {
   isProjectStatus,
   PROJECT_STATUSES,
   type ProjectFilterParams,
+  type ProjectSearchQueryParams,
   type ProjectStatus,
   type SanitizedProjectPatchPayload,
   type SanitizedProjectPayload,
+  type SanitizedTransferOwnershipPayload,
 } from '../contracts/project.js';
 import {
   ALLOWED_PROJECT_PATCH_FIELDS,
@@ -13,8 +15,10 @@ import {
   PROJECT_DESCRIPTION_MAX_LENGTH,
   PROJECT_NAME_MAX_LENGTH,
   PROJECT_NAME_MIN_LENGTH,
+  PROJECT_SEARCH_MAX_LENGTH,
   type ValidationResult,
 } from './constants.js';
+import { isPositiveSafeInteger } from './dateUtils.js';
 
 function validateProjectNameField(rawName: unknown, errors: string[]): string {
   if (typeof rawName !== 'string') {
@@ -192,6 +196,20 @@ export function validateProjectQuery(
     }
   }
 
+  const rawSearch = query.search;
+  if (rawSearch !== undefined) {
+    if (typeof rawSearch !== 'string') {
+      errors.push('search must be a string.');
+    } else {
+      const trimmedSearch = rawSearch.trim();
+      if (trimmedSearch.length > PROJECT_SEARCH_MAX_LENGTH) {
+        errors.push(`search must not exceed ${PROJECT_SEARCH_MAX_LENGTH} characters.`);
+      } else if (trimmedSearch.length > 0) {
+        filters.search = trimmedSearch;
+      }
+    }
+  }
+
   if (errors.length > 0) {
     return { valid: false, errors };
   }
@@ -199,6 +217,86 @@ export function validateProjectQuery(
   return {
     valid: true,
     value: filters,
+    errors: [],
+  };
+}
+
+/**
+ * Validates query string parameters for `GET /api/projects/search`.
+ * Requires non-empty search text (`q` or `search`) up to `PROJECT_SEARCH_MAX_LENGTH`.
+ */
+export function validateProjectSearchQuery(
+  query: unknown,
+): ValidationResult<ProjectSearchQueryParams> {
+  if (!isPlainObject(query)) {
+    return {
+      valid: false,
+      errors: ['Query parameters must be an object.'],
+    };
+  }
+
+  const errors: string[] = [];
+  const rawTerm = query.q !== undefined ? query.q : query.search;
+  let searchText = '';
+
+  if (typeof rawTerm !== 'string' || rawTerm.trim() === '') {
+    errors.push('Search query (q or search) is required.');
+  } else {
+    const trimmed = rawTerm.trim();
+    if (trimmed.length > PROJECT_SEARCH_MAX_LENGTH) {
+      errors.push(`search must not exceed ${PROJECT_SEARCH_MAX_LENGTH} characters.`);
+    } else {
+      searchText = trimmed;
+    }
+  }
+
+  let status: ProjectStatus | undefined;
+  const rawStatus = query.status;
+  if (rawStatus !== undefined && rawStatus !== '') {
+    if (!isProjectStatus(rawStatus)) {
+      errors.push(`status must be one of: ${PROJECT_STATUSES.join(', ')}.`);
+    } else {
+      status = rawStatus;
+    }
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
+
+  return {
+    valid: true,
+    value: {
+      query: searchText,
+      ...(status !== undefined ? { status } : {}),
+    },
+    errors: [],
+  };
+}
+
+/**
+ * Validates payload for `POST /api/projects/:id/transfer-ownership`.
+ */
+export function validateTransferOwnership(
+  input: unknown,
+): ValidationResult<SanitizedTransferOwnershipPayload> {
+  if (!isPlainObject(input)) {
+    return {
+      valid: false,
+      errors: ['Request payload must be a plain JSON object.'],
+    };
+  }
+
+  if (!isPositiveSafeInteger(input.newOwnerId)) {
+    return {
+      valid: false,
+      errors: ['newOwnerId must be a positive integer.'],
+    };
+  }
+
+  return {
+    valid: true,
+    value: { newOwnerId: input.newOwnerId },
     errors: [],
   };
 }

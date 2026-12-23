@@ -47,7 +47,7 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
 
   after(async () => {
     try {
-      // Always restore clean schema 001..005 on ransora_devtrace_l3_test before exit
+      // Always restore clean schema 001..006 on ransora_devtrace_l3_test before exit
       await runMigrations(ctx.testPool, getDefaultMigrationsDirectory(), {
         expectedDatabaseName: LEVEL3_TEST_DATABASE_NAME,
       });
@@ -59,7 +59,7 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
     }
   });
 
-  void it('executes down-migrations then fresh forward migrations 001..005 with tracking & safe idempotent re-run on ransora_devtrace_l3_test', async () => {
+  void it('executes down-migrations then fresh forward migrations 001..006 with tracking & safe idempotent re-run on ransora_devtrace_l3_test', async () => {
     const downResult = await runDownMigrationsForTest(
       ctx.testPool,
       { nodeEnv: 'test' },
@@ -67,6 +67,7 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
       { dropMigrationTracking: true },
     );
     assert.deepEqual(downResult, [
+      '006_drop_super_admin_role.sql',
       '005_drop_notifications.sql',
       '004_drop_tasks.sql',
       '003_drop_projects_and_members.sql',
@@ -84,13 +85,14 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
       '003_create_projects_and_members.sql',
       '004_create_tasks.sql',
       '005_create_notifications.sql',
+      '006_add_super_admin_role.sql',
     ]);
     assert.deepEqual(firstRun.skipped, []);
 
     const trackingRows = await ctx.testPool.query<{ filename: string; checksum: string }>(
       'SELECT filename, checksum FROM schema_migrations ORDER BY filename ASC;',
     );
-    assert.equal(trackingRows.rows.length, 5);
+    assert.equal(trackingRows.rows.length, 6);
     for (const row of trackingRows.rows) {
       assert.match(row.checksum, /^[0-9a-f]{64}$/);
     }
@@ -112,6 +114,7 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
         '003_create_projects_and_members.sql',
         '004_create_tasks.sql',
         '005_create_notifications.sql',
+        '006_add_super_admin_role.sql',
       ];
       for (const file of files) {
         await copyFile(path.join(migrationsDir, file), path.join(tempDir, file));
@@ -124,7 +127,7 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
         'utf8',
       );
       await writeFile(
-        path.join(tempDir, '006_never_applied.sql'),
+        path.join(tempDir, '007_never_applied.sql'),
         'CREATE TABLE should_never_exist (id INT PRIMARY KEY);\n',
         'utf8',
       );
@@ -171,13 +174,14 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
         '003_create_projects_and_members.sql',
         '004_create_tasks.sql',
         '005_create_notifications.sql',
+        '006_add_super_admin_role.sql',
       ]) {
         await copyFile(path.join(migrationsDir, file), path.join(tempDir, file));
       }
 
       // Valid DDL followed by invalid SQL inside the same migration file
       await writeFile(
-        path.join(tempDir, '006_broken_partial.sql'),
+        path.join(tempDir, '007_broken_partial.sql'),
         'CREATE TABLE rollback_probe_temp (id INT PRIMARY KEY);\nCREATE TABLE broken_ddl_syntax;',
         'utf8',
       );
@@ -196,7 +200,7 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
       assert.equal(probeTable.rows[0]?.exists, false);
 
       const recorded = await ctx.testPool.query<{ exists: boolean }>(
-        "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE filename = '006_broken_partial.sql') AS exists;",
+        "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE filename = '007_broken_partial.sql') AS exists;",
       );
       assert.equal(recorded.rows[0]?.exists, false);
     } finally {
@@ -238,7 +242,7 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
         MIGRATION_ADVISORY_LOCK_ID,
       ]);
       const result = await migrationPromise;
-      assert.equal(result.skipped.length, 5);
+      assert.equal(result.skipped.length, 6);
 
       // After runMigrations completes, lock must be released
       const postAttempt = await probeClient.query<{ acquired: boolean }>(

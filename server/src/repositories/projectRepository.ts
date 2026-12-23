@@ -1,14 +1,20 @@
-import type {
-  Project,
-  ProjectFilterParams,
-  ProjectRole,
-  ProjectStatus,
-  SanitizedProjectPatchPayload,
-  SanitizedProjectPayload,
+import {
+  escapeLikeWildcards,
+  type Project,
+  type ProjectFilterParams,
+  type ProjectRole,
+  type ProjectStatus,
+  type SanitizedProjectPatchPayload,
+  type SanitizedProjectPayload,
 } from '@ransora/shared';
 
 import { getPrismaClient } from '../config/prisma.ts';
-import { isRecordNotFoundError } from '../errors/AppError.ts';
+import {
+  AppError,
+  getPostgresErrorConstraint,
+  isForeignKeyConstraintError,
+  isRecordNotFoundError,
+} from '../errors/AppError.ts';
 import type { PrismaClient } from '../generated/prisma/client.ts';
 import { type PrismaExecutor, resolveDb, runInTransaction } from './repositoryUtils.ts';
 
@@ -61,6 +67,11 @@ function sortProjectsByNameAsc(projects: Project[]): Project[] {
   });
 }
 
+export interface ProjectOwnershipInfo {
+  readonly id: number;
+  readonly ownerId: number;
+}
+
 export interface ProjectRepository {
   listProjectsForUser(
     userId: number,
@@ -72,6 +83,11 @@ export interface ProjectRepository {
     userId: number,
     tx?: PrismaExecutor,
   ): Promise<Project | null>;
+  findProjectOwnerAndExistence(
+    projectId: number,
+    tx?: PrismaExecutor,
+    options?: { readonly lockForUpdate?: boolean },
+  ): Promise<ProjectOwnershipInfo | null>;
   existsById(projectId: number, tx?: PrismaExecutor): Promise<boolean>;
   createProjectWithOwner(
     ownerId: number,
@@ -94,8 +110,14 @@ export interface ProjectRepository {
     projectId: number,
     newOwnerId: number,
     tx?: PrismaExecutor,
+    options?: { readonly expectedOwnerId?: number },
   ): Promise<Project | null>;
   deleteProject(projectId: number, tx?: PrismaExecutor): Promise<boolean>;
+  deleteProjectByOwner(
+    projectId: number,
+    actorUserId: number,
+    tx?: PrismaExecutor,
+  ): Promise<boolean | null>;
 }
 
 /**
@@ -107,6 +129,82 @@ export interface ProjectRepository {
 export function createProjectRepository(
   resolvePrisma: () => PrismaClient = getPrismaClient,
 ): ProjectRepository {
+  async function updateAuthorizedOwnerProject(
+    projectId: number,
+    actorUserId: number,
+    data: { name?: string; description?: string; status?: string; updatedAt: Date },
+    tx?: PrismaExecutor,
+  ): Promise<Project | null> {
+    return runInTransaction(
+      resolvePrisma,
+      async (trx) => {
+        // Guard inside transaction before any mutation so non-members/non-owners never write rows.
+        const target = await trx.project.findUnique({
+          where: { id: projectId },
+          select: {
+            id: true,
+            ownerId: true,
+            members: {
+              where: { userId: actorUserId },
+              select: { role: true },
+              take: 1,
+            },
+          },
+        });
+
+        if (!target) {
+          return null;
+        }
+
+        const membership = target.members[0];
+        if (
+          !membership ||
+          membership.role !== 'owner' ||
+          target.ownerId !== actorUserId
+        ) {
+          throw new AppError(
+            403,
+            'FORBIDDEN',
+            'Only the project owner can update this project.',
+          );
+        }
+
+        try {
+          const updated = await trx.project.update({
+            where: { id: projectId },
+            data,
+            include: {
+              owner: { select: { name: true } },
+              members: {
+                where: { userId: actorUserId },
+                select: { role: true },
+                take: 1,
+              },
+              _count: {
+                select: {
+                  tasks: true,
+                  members: true,
+                },
+              },
+            },
+          });
+
+          const completedTaskCount = await trx.task.count({
+            where: { projectId, status: 'done' },
+          });
+
+          return mapProject(updated, completedTaskCount);
+        } catch (error) {
+          if (isRecordNotFoundError(error)) {
+            return null;
+          }
+          throw error;
+        }
+      },
+      tx,
+    );
+  }
+
   return {
     async listProjectsForUser(
       userId: number,
@@ -114,9 +212,21 @@ export function createProjectRepository(
       tx?: PrismaExecutor,
     ): Promise<Project[]> {
       const db = resolveDb(resolvePrisma, tx);
+      const trimmedSearch = filters.search?.trim();
+      const escapedSearch = trimmedSearch
+        ? escapeLikeWildcards(trimmedSearch)
+        : undefined;
       const records = await db.project.findMany({
         where: {
           ...(filters.status !== undefined ? { status: filters.status } : {}),
+          ...(escapedSearch
+            ? {
+                OR: [
+                  { name: { contains: escapedSearch, mode: 'insensitive' } },
+                  { description: { contains: escapedSearch, mode: 'insensitive' } },
+                ],
+              }
+            : {}),
           members: {
             some: { userId },
           },
@@ -203,6 +313,31 @@ export function createProjectRepository(
       return mapProject(record, completedTaskCount);
     },
 
+    async findProjectOwnerAndExistence(
+      projectId: number,
+      tx?: PrismaExecutor,
+      options: { readonly lockForUpdate?: boolean } = {},
+    ): Promise<ProjectOwnershipInfo | null> {
+      const db = resolveDb(resolvePrisma, tx);
+      if (options.lockForUpdate) {
+        const rows = await db.$queryRaw<Array<{ id: number; owner_id: number }>>`
+          SELECT id, owner_id
+          FROM projects
+          WHERE id = ${projectId}
+          LIMIT 1
+          FOR UPDATE;
+        `;
+        const row = rows[0];
+        return row ? { id: row.id, ownerId: row.owner_id } : null;
+      }
+
+      const row = await db.project.findUnique({
+        where: { id: projectId },
+        select: { id: true, ownerId: true },
+      });
+      return row ?? null;
+    },
+
     async existsById(projectId: number, tx?: PrismaExecutor): Promise<boolean> {
       const db = resolveDb(resolvePrisma, tx);
       const count = await db.project.count({ where: { id: projectId } });
@@ -262,43 +397,17 @@ export function createProjectRepository(
       input: SanitizedProjectPayload,
       tx?: PrismaExecutor,
     ): Promise<Project | null> {
-      const db = resolveDb(resolvePrisma, tx);
-      try {
-        const updated = await db.project.update({
-          where: { id: projectId },
-          data: {
-            name: input.name.trim(),
-            description: input.description.trim(),
-            status: input.status,
-            updatedAt: new Date(),
-          },
-          include: {
-            owner: { select: { name: true } },
-            members: {
-              where: { userId: actorUserId },
-              select: { role: true },
-              take: 1,
-            },
-            _count: {
-              select: {
-                tasks: true,
-                members: true,
-              },
-            },
-          },
-        });
-
-        const completedTaskCount = await db.task.count({
-          where: { projectId, status: 'done' },
-        });
-
-        return mapProject(updated, completedTaskCount);
-      } catch (error) {
-        if (isRecordNotFoundError(error)) {
-          return null;
-        }
-        throw error;
-      }
+      return updateAuthorizedOwnerProject(
+        projectId,
+        actorUserId,
+        {
+          name: input.name.trim(),
+          description: input.description.trim(),
+          status: input.status,
+          updatedAt: new Date(),
+        },
+        tx,
+      );
     },
 
     async updateProject(
@@ -307,69 +416,59 @@ export function createProjectRepository(
       patch: SanitizedProjectPatchPayload,
       tx?: PrismaExecutor,
     ): Promise<Project | null> {
-      const db = resolveDb(resolvePrisma, tx);
-      try {
-        const updated = await db.project.update({
-          where: { id: projectId },
-          data: {
-            ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
-            ...(patch.description !== undefined
-              ? { description: patch.description.trim() }
-              : {}),
-            ...(patch.status !== undefined ? { status: patch.status } : {}),
-            updatedAt: new Date(),
-          },
-          include: {
-            owner: { select: { name: true } },
-            members: {
-              where: { userId: actorUserId },
-              select: { role: true },
-              take: 1,
-            },
-            _count: {
-              select: {
-                tasks: true,
-                members: true,
-              },
-            },
-          },
-        });
-
-        const completedTaskCount = await db.task.count({
-          where: { projectId, status: 'done' },
-        });
-
-        return mapProject(updated, completedTaskCount);
-      } catch (error) {
-        if (isRecordNotFoundError(error)) {
-          return null;
-        }
-        throw error;
-      }
+      return updateAuthorizedOwnerProject(
+        projectId,
+        actorUserId,
+        {
+          ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+          ...(patch.description !== undefined
+            ? { description: patch.description.trim() }
+            : {}),
+          ...(patch.status !== undefined ? { status: patch.status } : {}),
+          updatedAt: new Date(),
+        },
+        tx,
+      );
     },
 
     async transferOwnership(
       projectId: number,
       newOwnerId: number,
       tx?: PrismaExecutor,
+      options: { readonly expectedOwnerId?: number } = {},
     ): Promise<Project | null> {
       return runInTransaction(
         resolvePrisma,
         async (trx) => {
-          const existing = await trx.project.findUnique({
-            where: { id: projectId },
-            select: { id: true, ownerId: true },
-          });
+          const lockedRows = await trx.$queryRaw<Array<{ id: number; owner_id: number }>>`
+            SELECT id, owner_id
+            FROM projects
+            WHERE id = ${projectId}
+            LIMIT 1
+            FOR UPDATE;
+          `;
+          const existing = lockedRows[0];
           if (!existing) {
             return null;
           }
 
-          if (existing.ownerId !== newOwnerId) {
+          if (
+            options.expectedOwnerId !== undefined &&
+            existing.owner_id !== options.expectedOwnerId
+          ) {
+            throw new AppError(
+              403,
+              'FORBIDDEN',
+              'Only the current project owner can transfer project ownership.',
+            );
+          }
+
+          if (existing.owner_id !== newOwnerId) {
             // Demote current owner first to keep non-deferred uq_project_members_single_owner valid
             await trx.projectMember.updateMany({
               where: {
                 projectId,
-                userId: existing.ownerId,
+                userId: existing.owner_id,
                 role: 'owner',
               },
               data: { role: 'editor' },
@@ -441,6 +540,69 @@ export function createProjectRepository(
         }
         throw error;
       }
+    },
+
+    async deleteProjectByOwner(
+      projectId: number,
+      actorUserId: number,
+      tx?: PrismaExecutor,
+    ): Promise<boolean | null> {
+      return runInTransaction(
+        resolvePrisma,
+        async (trx) => {
+          const lockedRows = await trx.$queryRaw<Array<{ id: number; owner_id: number }>>`
+            SELECT id, owner_id
+            FROM projects
+            WHERE id = ${projectId}
+            LIMIT 1
+            FOR UPDATE;
+          `;
+          const existing = lockedRows[0];
+          if (!existing) {
+            return null;
+          }
+
+          const membership = await trx.projectMember.findUnique({
+            where: {
+              projectId_userId: { projectId, userId: actorUserId },
+            },
+            select: { role: true },
+          });
+
+          if (
+            !membership ||
+            membership.role !== 'owner' ||
+            existing.owner_id !== actorUserId
+          ) {
+            throw new AppError(
+              403,
+              'FORBIDDEN',
+              'Only the project owner can delete this project.',
+            );
+          }
+
+          try {
+            await trx.project.delete({
+              where: { id: projectId },
+              select: { id: true },
+            });
+            return true;
+          } catch (error) {
+            if (
+              isForeignKeyConstraintError(error) &&
+              getPostgresErrorConstraint(error) === 'fk_tasks_project_id'
+            ) {
+              throw new AppError(
+                409,
+                'PROJECT_HAS_TASKS',
+                'Cannot delete project because tasks are still assigned to it.',
+              );
+            }
+            throw error;
+          }
+        },
+        tx,
+      );
     },
   };
 }

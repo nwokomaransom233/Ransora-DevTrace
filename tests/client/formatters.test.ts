@@ -16,6 +16,7 @@ describe('Client formatters (UTC dates & Level 3 labels)', () => {
     expect(formatStatus('in-progress')).toBe('In Progress');
     expect(formatPriority('high')).toBe('High');
     expect(formatProjectStatusLabel('active')).toBe('Active');
+    expect(formatGlobalRoleLabel('super_admin')).toBe('Super Admin');
     expect(formatGlobalRoleLabel('admin')).toBe('Admin');
     expect(formatProjectRoleLabel('viewer')).toBe('Viewer');
   });

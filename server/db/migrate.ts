@@ -266,7 +266,7 @@ export async function runDownMigrationsForTest(
   options: { dropMigrationTracking?: boolean } = {},
 ): Promise<readonly string[]> {
   const downFiles = await readOrderedSqlFiles(downDir);
-  // Reverse order so 005_drop_* runs before 004_drop_* ... before 001_drop_*
+  // Reverse order so 006_drop_* runs before 005_drop_* ... before 001_drop_*
   const orderedDown = [...downFiles].sort((a, b) =>
     compareAsciiLexicographical(b.filename, a.filename),
   );

@@ -5,6 +5,7 @@ export * from './contracts/membership.js';
 export * from './contracts/notification.js';
 export * from './contracts/pagination.js';
 export * from './contracts/project.js';
+export * from './contracts/realtime.js';
 export * from './contracts/task.js';
 export * from './contracts/user.js';
 

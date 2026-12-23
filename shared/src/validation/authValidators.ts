@@ -1,12 +1,19 @@
 import type {
+  SanitizedChangePasswordPayload,
   SanitizedLoginPayload,
   SanitizedRegisterPayload,
 } from '../contracts/auth.js';
 import {
+  type AdminUsersQueryParams,
+  APPOINTABLE_GLOBAL_ROLES,
   GLOBAL_ROLES,
+  isAppointableGlobalRole,
   isGlobalRole,
   type SanitizedAdminUpdateUserPayload,
+  type SanitizedUpdateProfileNamePayload,
   type SanitizedUpdateProfilePayload,
+  type SanitizedUpdateUserRolePayload,
+  type SanitizedUpdateUserStatusPayload,
   type UserSearchQueryParams,
 } from '../contracts/user.js';
 import {
@@ -22,6 +29,7 @@ import {
   type ValidationResult,
 } from './constants.js';
 import { parseBooleanQueryParam, parsePositiveIntParam } from './dateUtils.js';
+import { parsePaginationQueryParams } from './paginationValidators.js';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -94,6 +102,30 @@ function validatePasswordFormat(
 }
 
 /**
+ * Validates a single strong password using canonical registration/recovery constraints
+ * without altering whitespace or logging input.
+ */
+export function validateStrongPassword(
+  rawPassword: unknown,
+  fieldName = 'password',
+): ValidationResult<string> {
+  const errors: string[] = [];
+  const password = validatePasswordFormat(rawPassword, fieldName, errors, {
+    enforceMinLength: true,
+  });
+
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
+
+  return {
+    valid: true,
+    value: password,
+    errors: [],
+  };
+}
+
+/**
  * Validates and sanitizes registration payloads (`POST /api/auth/register`).
  * Normalizes `name` (trimmed) and `email` (trimmed + lowercased) while preserving
  * raw password characters without silent whitespace mutation.
@@ -109,6 +141,9 @@ export function validateRegisterInput(
   }
 
   const errors: string[] = [];
+  if (Object.prototype.hasOwnProperty.call(input, 'role') && input.role !== undefined) {
+    errors.push('Public registration does not allow specifying an account role.');
+  }
   const name = validateUserName(input.name, errors);
   const email = validateUserEmail(input.email, errors);
   const password = validatePasswordFormat(input.password, 'password', errors, {
@@ -256,8 +291,8 @@ export function validateAdminUpdateUserInput(
   const sanitized: SanitizedAdminUpdateUserPayload = {};
 
   if ('role' in input && input.role !== undefined) {
-    if (!isGlobalRole(input.role)) {
-      errors.push(`role must be one of: ${GLOBAL_ROLES.join(', ')}.`);
+    if (!isAppointableGlobalRole(input.role)) {
+      errors.push(`role must be one of: ${APPOINTABLE_GLOBAL_ROLES.join(', ')}.`);
     } else {
       sanitized.role = input.role;
     }
@@ -330,6 +365,175 @@ export function validateUserSearchQuery(
   return {
     valid: true,
     value: params,
+    errors: [],
+  };
+}
+
+/**
+ * Validates query string parameters for `GET /api/admin/users`.
+ */
+export function validateAdminUsersQuery(
+  query: unknown,
+): ValidationResult<AdminUsersQueryParams> {
+  if (!isPlainObject(query)) {
+    return {
+      valid: false,
+      errors: ['Query parameters must be an object.'],
+    };
+  }
+
+  const errors: string[] = [];
+  const pagination = parsePaginationQueryParams(query, errors);
+  const params: AdminUsersQueryParams = { ...pagination };
+
+  const rawRole = query.role;
+  if (rawRole !== undefined && rawRole !== '') {
+    if (!isGlobalRole(rawRole)) {
+      errors.push(`role must be one of: ${GLOBAL_ROLES.join(', ')}.`);
+    } else {
+      params.role = rawRole;
+    }
+  }
+
+  const rawIsActive = query.isActive;
+  if (rawIsActive !== undefined && rawIsActive !== '') {
+    const parsedIsActive = parseBooleanQueryParam(rawIsActive);
+    if (parsedIsActive === null) {
+      errors.push('isActive must be a boolean (true or false).');
+    } else {
+      params.isActive = parsedIsActive;
+    }
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
+
+  return {
+    valid: true,
+    value: params,
+    errors: [],
+  };
+}
+
+/**
+ * Validates payload for `POST /api/auth/change-password`.
+ */
+export function validateChangePasswordInput(
+  input: unknown,
+): ValidationResult<SanitizedChangePasswordPayload> {
+  if (!isPlainObject(input)) {
+    return {
+      valid: false,
+      errors: ['Request payload must be a plain JSON object.'],
+    };
+  }
+
+  const errors: string[] = [];
+  const currentPassword = validatePasswordFormat(
+    input.currentPassword,
+    'currentPassword',
+    errors,
+    { enforceMinLength: false },
+  );
+  const newPassword = validatePasswordFormat(input.newPassword, 'newPassword', errors, {
+    enforceMinLength: true,
+  });
+
+  if (errors.length === 0 && currentPassword === newPassword) {
+    errors.push('newPassword must be different from currentPassword.');
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
+
+  return {
+    valid: true,
+    value: { currentPassword, newPassword },
+    errors: [],
+  };
+}
+
+/**
+ * Validates self-service profile display name updates (`PATCH /api/users/me`).
+ */
+export function validateUpdateProfileNameInput(
+  input: unknown,
+): ValidationResult<SanitizedUpdateProfileNamePayload> {
+  if (!isPlainObject(input)) {
+    return {
+      valid: false,
+      errors: ['Request payload must be a plain JSON object.'],
+    };
+  }
+
+  const errors: string[] = [];
+  const name = validateUserName(input.name, errors);
+
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
+
+  return {
+    valid: true,
+    value: { name },
+    errors: [],
+  };
+}
+
+/**
+ * Validates payload for `PATCH /api/admin/users/:userId/status`.
+ */
+export function validateUpdateUserStatusInput(
+  input: unknown,
+): ValidationResult<SanitizedUpdateUserStatusPayload> {
+  if (!isPlainObject(input)) {
+    return {
+      valid: false,
+      errors: ['Request payload must be a plain JSON object.'],
+    };
+  }
+
+  if (typeof input.isActive !== 'boolean') {
+    return {
+      valid: false,
+      errors: ['isActive must be a boolean.'],
+    };
+  }
+
+  return {
+    valid: true,
+    value: { isActive: input.isActive },
+    errors: [],
+  };
+}
+
+/**
+ * Validates payload for `PATCH /api/admin/users/:userId/role`.
+ * Explicitly restricts assignable roles to `admin` or `member`;
+ * `super_admin` is never assignable through the HTTP governance API.
+ */
+export function validateUpdateUserRoleInput(
+  input: unknown,
+): ValidationResult<SanitizedUpdateUserRolePayload> {
+  if (!isPlainObject(input)) {
+    return {
+      valid: false,
+      errors: ['Request payload must be a plain JSON object.'],
+    };
+  }
+
+  if (!isAppointableGlobalRole(input.role)) {
+    return {
+      valid: false,
+      errors: [`role must be one of: ${APPOINTABLE_GLOBAL_ROLES.join(', ')}.`],
+    };
+  }
+
+  return {
+    valid: true,
+    value: { role: input.role },
     errors: [],
   };
 }
