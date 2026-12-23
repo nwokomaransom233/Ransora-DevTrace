@@ -34,6 +34,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: false,
+    // Run frontend test files sequentially to avoid jsdom/React.lazy worker CPU contention.
+    fileParallelism: false,
     include: ['../tests/client/**/*.test.{ts,tsx}'],
     setupFiles: [path.resolve(repoRoot, 'tests/client/setup.ts')],
     css: false,
