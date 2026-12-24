@@ -1,43 +1,17 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 
-import { EnvConfigurationError, type NodeEnvironment } from '../config/env.ts';
+import {
+  EnvConfigurationError,
+  type NodeEnvironment,
+  parseStrictHttpOrigin,
+} from '../config/env.ts';
 import { AppError } from '../errors/AppError.ts';
 
 export interface CsrfOriginGuardOptions {
   readonly allowedOrigins: readonly string[];
 }
 
-/**
- * Parses a strict origin header (`http(s)://hostname[:port]`), rejecting paths,
- * credentials (`user:pass@`), `"null"`, queries, or fragments.
- */
-export function parseStrictOriginHeader(rawOrigin: string): string | null {
-  const trimmed = rawOrigin.trim();
-  if (trimmed.length === 0 || trimmed.toLowerCase() === 'null') {
-    return null;
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return null;
-  }
-
-  if (parsed.username !== '' || parsed.password !== '') {
-    return null;
-  }
-
-  if (parsed.origin !== trimmed) {
-    return null;
-  }
-
-  return parsed.origin;
-}
+export const parseStrictOriginHeader = parseStrictHttpOrigin;
 
 /**
  * Parses a Referer header URL and returns only its canonical origin if valid HTTP(S).

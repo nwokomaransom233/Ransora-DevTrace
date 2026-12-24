@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+
 import cookieParser from 'cookie-parser';
 import compression from 'compression';
 import cors from 'cors';
@@ -10,8 +13,10 @@ import {
   getPool,
 } from './config/db.ts';
 import {
+  EnvConfigurationError,
   loadServerEnv,
   requireAuthEnvSecrets,
+  resolveWorkspaceRoot,
   type ServerEnvConfig,
 } from './config/env.ts';
 import { getPrismaClient } from './config/prisma.ts';
@@ -70,6 +75,7 @@ export interface CreateAppOptions {
   readonly logger?: AppLogger;
   readonly rateLimitOverrides?: Omit<CreateRateLimitersOptions, 'trustProxy'>;
   readonly realtimePublisher?: RealtimePublisher;
+  readonly clientDistDir?: string;
 }
 
 export interface ConfiguredAppContainer {
@@ -99,9 +105,10 @@ export interface ConfiguredAppContainer {
  * 4. `compression()` gzip/deflate response compression
  * 5. Pino HTTP access logging (`X-Request-Id`, stripped auth/cookie headers)
  * 6. Bounded JSON body parser (`100kb`) & `cookie-parser()`
- * 7. `/api` modular domain routers
- * 8. `notFoundHandler` (`404 NOT_FOUND`)
- * 9. Centralized `errorHandler` (safe mapped domain errors; zero stack/SQL leaks)
+ * 7. `/api` modular domain routers + `/api` JSON 404 boundary
+ * 8. Static React frontend serving + SPA history fallback (when `SERVE_CLIENT=true`)
+ * 9. `notFoundHandler` (`404 NOT_FOUND`)
+ * 10. Centralized `errorHandler` (safe mapped domain errors; zero stack/SQL leaks)
  */
 export function createConfiguredApp(
   options: CreateAppOptions = {},
@@ -290,6 +297,75 @@ export function createConfiguredApp(
       auditLogger,
     }),
   );
+
+  // Guard all /api routes from falling through into SPA HTML fallback when SERVE_CLIENT=true.
+  app.use('/api', notFoundHandler);
+
+  if (env.serveClient) {
+    const clientDistDir = path.resolve(
+      options.clientDistDir ?? path.join(resolveWorkspaceRoot(), 'client', 'dist'),
+    );
+    const indexHtmlPath = path.join(clientDistDir, 'index.html');
+
+    if (!existsSync(indexHtmlPath)) {
+      throw new EnvConfigurationError(
+        `SERVE_CLIENT is enabled but compiled frontend entry point was not found at "${indexHtmlPath}". Build @ransora/client before starting in static-serving mode.`,
+      );
+    }
+
+    const staticAssetMiddleware = express.static(clientDistDir, {
+      index: false,
+      dotfiles: 'ignore',
+      fallthrough: true,
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.html')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    });
+
+    app.use((req, res, next) => {
+      if (
+        req.path === '/api' ||
+        req.path.startsWith('/api/') ||
+        req.path === '/socket.io' ||
+        req.path.startsWith('/socket.io/')
+      ) {
+        next();
+        return;
+      }
+      staticAssetMiddleware(req, res, next);
+    });
+
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+
+      if (
+        req.path === '/api' ||
+        req.path.startsWith('/api/') ||
+        req.path === '/socket.io' ||
+        req.path.startsWith('/socket.io/') ||
+        req.path === '/assets' ||
+        req.path.startsWith('/assets/') ||
+        /(^|\/)\./.test(req.path)
+      ) {
+        next();
+        return;
+      }
+
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(indexHtmlPath, (err) => {
+        if (err) {
+          next(err);
+        }
+      });
+    });
+  }
 
   app.use(notFoundHandler);
   app.use(createErrorHandler({ logger }));

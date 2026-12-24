@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { loadBootstrapSuperAdminCliEnv } from '../../server/db/bootstrapSuperAdmin.ts';
+import { loadMigrationCliEnv } from '../../server/db/migrate.ts';
+import { loadRecoverSuperAdminCliEnv } from '../../server/db/recoverSuperAdmin.ts';
 import {
   assertDistinctDatabaseTargets,
   DatabaseSafetyError,
@@ -215,5 +218,233 @@ void describe('Level 3 database isolation & environment safeguards', () => {
     });
     assert.equal(failing.connected, false);
     assert.equal(failing.errorCode, 'ECONNREFUSED');
+  });
+
+  void it('requires valid canonical HTTP/HTTPS CORS_ORIGIN values in production', () => {
+    const prodBaseEnv: Record<string, string | undefined> = {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://user:pass@localhost:5432/ransora_prod_db',
+      JWT_ACCESS_SECRET: 'production-test-access-secret-32bytes!',
+      JWT_REFRESH_SECRET: 'production-test-refresh-secret-32bytes',
+      SERVE_CLIENT: 'true',
+    };
+
+    assert.throws(
+      () =>
+        loadServerEnv({
+          ...prodBaseEnv,
+          CORS_ORIGIN: '   ',
+        }),
+      (error: unknown) =>
+        error instanceof EnvConfigurationError &&
+        error.message.includes(
+          'CORS_ORIGIN must configure one or more canonical HTTP/HTTPS origins in production.',
+        ),
+    );
+
+    for (const invalidOrigin of [
+      '*',
+      'null',
+      'https://app.ransora.dev/',
+      'https://app.ransora.dev/path',
+      'https://app.ransora.dev?query=1',
+      'https://app.ransora.dev#hash',
+      'https://user:pass@app.ransora.dev',
+      'ws://app.ransora.dev',
+      'not-a-url',
+    ]) {
+      assert.throws(
+        () =>
+          loadServerEnv({
+            ...prodBaseEnv,
+            CORS_ORIGIN: invalidOrigin,
+          }),
+        EnvConfigurationError,
+        `Expected CORS_ORIGIN="${invalidOrigin}" to be rejected`,
+      );
+    }
+
+    const validProdEnv = loadServerEnv({
+      ...prodBaseEnv,
+      CORS_ORIGIN:
+        'https://app.ransora.dev, https://admin.ransora.dev, https://app.ransora.dev',
+    });
+
+    assert.deepEqual(validProdEnv.corsOrigins, [
+      'https://app.ransora.dev',
+      'https://admin.ransora.dev',
+    ]);
+    assert.equal(validProdEnv.serveClient, true);
+
+    const cliEnv = loadServerEnv(
+      {
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://user:pass@localhost:5432/ransora_prod_db',
+      },
+      { requireAuthSecrets: false, requireCorsOrigins: false },
+    );
+    assert.equal(cliEnv.nodeEnv, 'production');
+    assert.equal(cliEnv.jwt.accessSecret, undefined);
+    assert.equal(cliEnv.jwt.refreshSecret, undefined);
+    assert.deepEqual(cliEnv.corsOrigins, []);
+  });
+
+  void it('enforces production JWT/CORS defaults while supporting explicit operator CLI opt-outs and DB guards', () => {
+    const prodDbOnlyEnv: Record<string, string | undefined> = {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://user:pass@localhost:5432/ransora_managed_prod',
+    };
+
+    // 1. Production defaults still reject missing JWT secrets even when CORS_ORIGIN is configured
+    assert.throws(
+      () =>
+        loadServerEnv({
+          ...prodDbOnlyEnv,
+          CORS_ORIGIN: 'https://app.ransora.dev',
+        }),
+      (error: unknown) =>
+        error instanceof EnvConfigurationError &&
+        error.message.includes('JWT_ACCESS_SECRET'),
+    );
+
+    assert.throws(
+      () =>
+        loadServerEnv({
+          ...prodDbOnlyEnv,
+          CORS_ORIGIN: 'https://app.ransora.dev',
+          JWT_ACCESS_SECRET: 'production-test-access-secret-32bytes!',
+        }),
+      (error: unknown) =>
+        error instanceof EnvConfigurationError &&
+        error.message.includes('JWT_REFRESH_SECRET'),
+    );
+
+    // 2. Production defaults still reject missing CORS_ORIGIN even when JWT secrets are configured
+    assert.throws(
+      () =>
+        loadServerEnv({
+          ...prodDbOnlyEnv,
+          JWT_ACCESS_SECRET: 'production-test-access-secret-32bytes!',
+          JWT_REFRESH_SECRET: 'production-test-refresh-secret-32bytes',
+        }),
+      (error: unknown) =>
+        error instanceof EnvConfigurationError && error.message.includes('CORS_ORIGIN'),
+    );
+
+    // 3. Explicit requireAuthSecrets: false succeeds in production without JWT secrets
+    const noJwtEnv = loadServerEnv(
+      {
+        ...prodDbOnlyEnv,
+        CORS_ORIGIN: 'https://app.ransora.dev',
+      },
+      { requireAuthSecrets: false },
+    );
+    assert.equal(noJwtEnv.jwt.accessSecret, undefined);
+    assert.equal(noJwtEnv.jwt.refreshSecret, undefined);
+    assert.deepEqual(noJwtEnv.corsOrigins, ['https://app.ransora.dev']);
+
+    // 4. Explicit requireCorsOrigins: false succeeds in production without CORS_ORIGIN
+    const noCorsEnv = loadServerEnv(
+      {
+        ...prodDbOnlyEnv,
+        JWT_ACCESS_SECRET: 'production-test-access-secret-32bytes!',
+        JWT_REFRESH_SECRET: 'production-test-refresh-secret-32bytes',
+      },
+      { requireCorsOrigins: false },
+    );
+    assert.equal(noCorsEnv.jwt.accessSecret, 'production-test-access-secret-32bytes!');
+    assert.deepEqual(noCorsEnv.corsOrigins, []);
+
+    // 5. Combined operator opt-out works with only NODE_ENV=production and valid DATABASE_URL
+    const combinedOperatorEnv = loadServerEnv(prodDbOnlyEnv, {
+      requireAuthSecrets: false,
+      requireCorsOrigins: false,
+    });
+    assert.equal(combinedOperatorEnv.devDbTarget.databaseName, 'ransora_managed_prod');
+    assert.equal(combinedOperatorEnv.jwt.accessSecret, undefined);
+    assert.equal(combinedOperatorEnv.jwt.refreshSecret, undefined);
+    assert.deepEqual(combinedOperatorEnv.corsOrigins, []);
+
+    // 6. Explicit requireAuthSecrets: true enforces secrets in development mode (unchanged)
+    assert.throws(
+      () =>
+        loadServerEnv(
+          {
+            NODE_ENV: 'development',
+            DATABASE_URL: `postgresql://user:pass@localhost:5432/${LEVEL3_DEV_DATABASE_NAME}`,
+          },
+          { requireAuthSecrets: true },
+        ),
+      EnvConfigurationError,
+    );
+
+    // 7. Operator CLIs load production config without web JWT secrets or CORS_ORIGIN
+    const migrationEnv = loadMigrationCliEnv(prodDbOnlyEnv, false);
+    const bootstrapEnv = loadBootstrapSuperAdminCliEnv(prodDbOnlyEnv);
+    const recoverEnv = loadRecoverSuperAdminCliEnv(prodDbOnlyEnv);
+    for (const cliConfig of [migrationEnv, bootstrapEnv, recoverEnv]) {
+      assert.equal(cliConfig.nodeEnv, 'production');
+      assert.equal(cliConfig.devDbTarget.databaseName, 'ransora_managed_prod');
+      assert.equal(cliConfig.jwt.accessSecret, undefined);
+      assert.equal(cliConfig.jwt.refreshSecret, undefined);
+      assert.deepEqual(cliConfig.corsOrigins, []);
+    }
+
+    // 8. Operator CLI database safety guards remain strictly enforced
+    assert.throws(
+      () =>
+        loadMigrationCliEnv(
+          {
+            ...prodDbOnlyEnv,
+            TEST_DATABASE_URL: `postgresql://user:pass@localhost:5432/${LEVEL3_TEST_DATABASE_NAME}`,
+          },
+          true,
+        ),
+      DatabaseSafetyError,
+    );
+
+    for (const blockedDb of ['ransora_devtrace', 'ransora_devtrace_lite', 'postgres']) {
+      for (const loader of [
+        (env: NodeJS.ProcessEnv) => loadMigrationCliEnv(env, false),
+        loadBootstrapSuperAdminCliEnv,
+        loadRecoverSuperAdminCliEnv,
+      ]) {
+        assert.throws(
+          () =>
+            loader({
+              NODE_ENV: 'production',
+              DATABASE_URL: `postgresql://user:pass@localhost:5432/${blockedDb}`,
+            }),
+          DatabaseSafetyError,
+        );
+      }
+    }
+
+    for (const loader of [
+      (env: NodeJS.ProcessEnv) => loadMigrationCliEnv(env, false),
+      loadBootstrapSuperAdminCliEnv,
+      loadRecoverSuperAdminCliEnv,
+    ]) {
+      assert.throws(
+        () =>
+          loader({
+            NODE_ENV: 'production',
+            DATABASE_URL: 'postgresql://user:pass@localhost:5432/custom_app_test',
+          }),
+        DatabaseSafetyError,
+      );
+    }
+
+    for (const loader of [loadBootstrapSuperAdminCliEnv, loadRecoverSuperAdminCliEnv]) {
+      assert.throws(
+        () =>
+          loader({
+            NODE_ENV: 'test',
+            DATABASE_URL: `postgresql://user:pass@localhost:5432/${LEVEL3_DEV_DATABASE_NAME}`,
+            TEST_DATABASE_URL: `postgresql://user:pass@localhost:5432/${LEVEL3_TEST_DATABASE_NAME}`,
+          }),
+        DatabaseSafetyError,
+      );
+    }
   });
 });

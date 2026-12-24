@@ -17,8 +17,11 @@ import {
   LEVEL3_DEV_DATABASE_NAME,
   LEVEL3_TEST_DATABASE_NAME,
   loadServerEnv,
+  type NodeEnvironment,
   resolveWorkspaceRoot,
+  type ServerEnvConfig,
 } from '../src/config/env.ts';
+import { resolveInjectedNodeEnv } from './operatorDbSafety.ts';
 
 export interface MigrationClient extends Queryable {
   release(): void;
@@ -30,6 +33,7 @@ export interface MigrationPool {
 
 export interface MigrationRunOptions {
   readonly expectedDatabaseName?: string;
+  readonly nodeEnv?: NodeEnvironment;
 }
 
 export interface MigrationRunResult {
@@ -145,12 +149,20 @@ export async function runMigrations(
       );
     }
 
-    if (
+    const effectiveNodeEnv = options.nodeEnv ?? resolveInjectedNodeEnv();
+
+    if (effectiveNodeEnv === 'production') {
+      if (currentDb.toLowerCase().endsWith('_test')) {
+        throw new DatabaseSafetyError(
+          `Migration aborted: production migrations cannot target "*_test" database "${currentDb}".`,
+        );
+      }
+    } else if (
       currentDb !== LEVEL3_DEV_DATABASE_NAME &&
       currentDb !== LEVEL3_TEST_DATABASE_NAME
     ) {
       throw new DatabaseSafetyError(
-        `Migration aborted: Level 3 migrations may only target "${LEVEL3_DEV_DATABASE_NAME}" or "${LEVEL3_TEST_DATABASE_NAME}", received "${currentDb}".`,
+        `Migration aborted: Level 3 migrations may only target "${LEVEL3_DEV_DATABASE_NAME}" or "${LEVEL3_TEST_DATABASE_NAME}" in ${effectiveNodeEnv} mode, received "${currentDb}".`,
       );
     }
 
@@ -316,9 +328,33 @@ export async function runDownMigrationsForTest(
   }
 }
 
+/**
+ * Loads validated environment settings for migration CLI execution without
+ * requiring web-only JWT secrets or `CORS_ORIGIN`, while still enforcing
+ * strict database target checks and blocking `--target=test` in production.
+ */
+export function loadMigrationCliEnv(
+  envSource: NodeJS.ProcessEnv = process.env,
+  isTestTarget = false,
+): ServerEnvConfig {
+  const env = loadServerEnv(envSource, {
+    requireTestDatabase: isTestTarget,
+    requireAuthSecrets: false,
+    requireCorsOrigins: false,
+  });
+
+  if (isTestTarget && env.nodeEnv === 'production') {
+    throw new DatabaseSafetyError(
+      'Refusing "--target=test" migration execution in production mode.',
+    );
+  }
+
+  return env;
+}
+
 async function runCli(): Promise<void> {
   const isTestTarget = process.argv.includes('--target=test');
-  const env = loadServerEnv(process.env, { requireTestDatabase: isTestTarget });
+  const env = loadMigrationCliEnv(process.env, isTestTarget);
 
   const targetUrl = isTestTarget ? env.testDatabaseUrl : env.databaseUrl;
   const targetMeta = isTestTarget ? env.testDbTarget : env.devDbTarget;
@@ -329,7 +365,10 @@ async function runCli(): Promise<void> {
 
   if (isTestTarget) {
     assertDistinctDatabaseTargets(env.databaseUrl, targetUrl, { nodeEnv: env.nodeEnv });
-  } else if (PROTECTED_NON_TEST_DATABASES.has(targetMeta.databaseName.toLowerCase())) {
+  } else if (
+    env.nodeEnv !== 'production' &&
+    PROTECTED_NON_TEST_DATABASES.has(targetMeta.databaseName.toLowerCase())
+  ) {
     if (targetMeta.databaseName !== LEVEL3_DEV_DATABASE_NAME) {
       throw new DatabaseSafetyError(
         `Refusing CLI migration on protected database "${targetMeta.databaseName}".`,
@@ -344,6 +383,7 @@ async function runCli(): Promise<void> {
     );
     const result = await runMigrations(pool, getDefaultMigrationsDirectory(), {
       expectedDatabaseName: targetMeta.databaseName,
+      nodeEnv: env.nodeEnv,
     });
     console.log(
       `[db:migrate] Complete on "${result.databaseName}": ${result.applied.length} applied (${result.applied.join(', ') || 'none'}), ${result.skipped.length} verified up-to-date.`,

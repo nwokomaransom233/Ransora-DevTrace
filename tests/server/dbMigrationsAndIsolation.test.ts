@@ -341,4 +341,100 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
     assert.equal(await verifyPassword('WrongPassword!', hashA), false);
     assert.equal(await verifyPassword('StrongPass!2026', 'invalid$format'), false);
   });
+
+  void it('validates production database targets strictly in runMigrations while permitting custom managed names', async () => {
+    const emptyMigrationsDir = await mkdtemp(
+      path.join(os.tmpdir(), 'ransora-l3-prod-mig-empty-'),
+    );
+
+    const makeMockMigrationPool = (liveDbName: string): MigrationPool => ({
+      connect: () =>
+        Promise.resolve({
+          query: <R>(sql: string) => {
+            if (sql.includes('SELECT current_database()')) {
+              return Promise.resolve({
+                rows: [{ current_db: liveDbName, ok: 1 } as unknown as R],
+                rowCount: 1,
+                command: 'SELECT',
+                oid: 0,
+                fields: [],
+              });
+            }
+            return Promise.resolve({
+              rows: [] as R[],
+              rowCount: 0,
+              command: 'SELECT',
+              oid: 0,
+              fields: [],
+            });
+          },
+          release: () => undefined,
+        }),
+    });
+
+    try {
+      const allowedSummary = await runMigrations(
+        makeMockMigrationPool('ransora_managed_prod'),
+        emptyMigrationsDir,
+        {
+          nodeEnv: 'production',
+          expectedDatabaseName: 'ransora_managed_prod',
+        },
+      );
+
+      assert.equal(allowedSummary.databaseName, 'ransora_managed_prod');
+      assert.deepEqual(allowedSummary.applied, []);
+      assert.deepEqual(allowedSummary.skipped, []);
+
+      for (const forbiddenName of [
+        'ransora_devtrace_lite',
+        'ransora_devtrace',
+        'ransora_devtrace_test',
+        'ransora_l3_test',
+        'custom_app_test',
+        'postgres',
+        'template1',
+      ]) {
+        await assert.rejects(
+          () =>
+            runMigrations(makeMockMigrationPool(forbiddenName), emptyMigrationsDir, {
+              nodeEnv: 'production',
+              expectedDatabaseName: forbiddenName,
+            }),
+          DatabaseSafetyError,
+          `Expected production migration to reject "${forbiddenName}"`,
+        );
+      }
+
+      // Live identity mismatch must fail loudly even for legitimate custom production DB names
+      await assert.rejects(
+        () =>
+          runMigrations(
+            makeMockMigrationPool('wrong_live_database'),
+            emptyMigrationsDir,
+            {
+              nodeEnv: 'production',
+              expectedDatabaseName: 'ransora_managed_prod',
+            },
+          ),
+        DatabaseSafetyError,
+      );
+
+      // Development mode must continue rejecting arbitrary non-Level-3 database names
+      await assert.rejects(
+        () =>
+          runMigrations(
+            makeMockMigrationPool('ransora_managed_prod'),
+            emptyMigrationsDir,
+            {
+              nodeEnv: 'development',
+              expectedDatabaseName: 'ransora_managed_prod',
+            },
+          ),
+        DatabaseSafetyError,
+      );
+    } finally {
+      await rm(emptyMigrationsDir, { recursive: true, force: true });
+    }
+  });
 });

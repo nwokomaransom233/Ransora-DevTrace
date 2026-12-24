@@ -343,10 +343,56 @@ function parseCorsOrigins(rawOrigins: string | undefined): string[] {
   if (!rawOrigins || rawOrigins.trim() === '') {
     return [];
   }
-  return rawOrigins
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter((origin) => origin.length > 0);
+
+  const parsed: string[] = [];
+  for (const candidate of rawOrigins.split(',')) {
+    const trimmed = candidate.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+
+    const canonical = parseStrictHttpOrigin(trimmed);
+    if (!canonical) {
+      throw new EnvConfigurationError(
+        `Invalid origin "${trimmed}" in CORS_ORIGIN configuration. Expected canonical http(s)://hostname[:port] origins.`,
+      );
+    }
+    parsed.push(canonical);
+  }
+
+  return [...new Set(parsed)];
+}
+
+/**
+ * Parses a strict canonical HTTP/HTTPS origin (`http(s)://hostname[:port]`),
+ * rejecting wildcards, paths, credentials (`user:pass@`), `"null"`, queries, or fragments.
+ */
+export function parseStrictHttpOrigin(rawOrigin: string): string | null {
+  const trimmed = rawOrigin.trim();
+  if (trimmed.length === 0 || trimmed.toLowerCase() === 'null') {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+
+  if (parsed.username !== '' || parsed.password !== '') {
+    return null;
+  }
+
+  if (parsed.origin !== trimmed) {
+    return null;
+  }
+
+  return parsed.origin;
 }
 
 function validateJwtSecret(
@@ -463,13 +509,24 @@ function parsePositiveDays(rawDays: string | undefined, defaultDays: number): nu
   return parsed;
 }
 
+export interface LoadServerEnvOptions {
+  readonly requireTestDatabase?: boolean;
+  readonly requireAuthSecrets?: boolean;
+  /**
+   * Production web servers require a non-empty `CORS_ORIGIN` allowlist so
+   * cookie CSRF checks and Socket.IO origin verification never reject all
+   * browser clients silently. Isolated DB-only operator CLIs may opt out.
+   */
+  readonly requireCorsOrigins?: boolean;
+}
+
 /**
  * Loads and validates Level 3 server environment configuration from process.env
  * (populated from root .env when present).
  */
 export function loadServerEnv(
   envSource: NodeJS.ProcessEnv = process.env,
-  options: { requireTestDatabase?: boolean; requireAuthSecrets?: boolean } = {},
+  options: LoadServerEnvOptions = {},
 ): ServerEnvConfig {
   if (envSource === process.env) {
     loadWorkspaceEnvFile();
@@ -521,8 +578,7 @@ export function loadServerEnv(
     testDbTarget = validated.testTarget;
   }
 
-  const requireAuthSecrets =
-    nodeEnv === 'production' || options.requireAuthSecrets === true;
+  const requireAuthSecrets = options.requireAuthSecrets ?? nodeEnv === 'production';
   const accessSecret = validateJwtSecret(
     envSource.JWT_ACCESS_SECRET,
     'JWT_ACCESS_SECRET',
@@ -537,6 +593,13 @@ export function loadServerEnv(
   if (accessSecret && refreshSecret && accessSecret === refreshSecret) {
     throw new EnvConfigurationError(
       'JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct secrets.',
+    );
+  }
+
+  const requireCorsOrigins = options.requireCorsOrigins ?? nodeEnv === 'production';
+  if (requireCorsOrigins && corsOrigins.length === 0) {
+    throw new EnvConfigurationError(
+      'CORS_ORIGIN must configure one or more canonical HTTP/HTTPS origins in production.',
     );
   }
 

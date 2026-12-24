@@ -11,16 +11,18 @@ Full-stack multi-user engineering project and task collaboration platform with a
 
 > **Strict Workspace & Database Isolation:** This repository (`C:/Users/USER/Downloads/Ransora-DevTrace-Level-3`) is completely independent from Level 1 (`Ransora-DevTrace-Lite`) and Level 2 (`Ransora-DevTrace-Level-2`). Level 3 uses exclusively `ransora_devtrace_l3` (development) and `ransora_devtrace_l3_test` (automated tests) and blocks Level 1/2 databases (`ransora_devtrace`, `ransora_devtrace_test`, `ransora_devtrace_lite`) at configuration, migration, seed, and test verification layers.
 
-## Monorepo Layout (Phase 5 Full-Stack & Real-Time Application)
+## Monorepo Layout (Phase 6 Production-Ready Full-Stack & Real-Time Application)
 
 ```text
 shared/      @ransora/shared — Public DTO contracts, role/status enums, pagination, realtime events, pure validators & search helpers
-server/      @ransora/server — Env/DB guards, SQL-first migrations (001..006), Prisma 7.10.1 (@prisma/adapter-pg), repositories, domain services, Express 5 app, modular HTTP routes, Socket.IO real-time notification engine & graceful server lifecycle
+server/      @ransora/server — Env/DB guards, SQL-first migrations (001..006), Prisma 7.10.1 (@prisma/adapter-pg), repositories, domain services, Express 5 app (incl. SERVE_CLIENT SPA static serving), modular HTTP routes, Socket.IO real-time notification engine & graceful server lifecycle
 client/      @ransora/client — React 19 + Vite 6 + TypeScript SPA with declarative routing, in-memory JWT + single-flight refresh, REST integration, Socket.IO real-time notifications, design system UI & Vitest/RTL tests
-tests/       Automated unit & live PostgreSQL 17 integration tests (shared, server/service/HTTP/realtime/DB node:test + client Vitest/RTL)
-docs/        Handover baseline, Level 3 architecture & plan, PostgreSQL/Prisma guide, REST API spec, Real-Time Socket.IO spec, Frontend spec, and ADR-001
-submission/  Codveda Level 3 submission evidence (compiled in Phase 6)
+tests/       Automated unit & live PostgreSQL 17 integration tests (shared, server/service/HTTP/realtime/production-static/DB node:test + client Vitest/RTL)
+docs/        Handover baseline, Level 3 architecture & plan, PostgreSQL/Prisma guide, REST API spec, Real-Time Socket.IO spec, Frontend spec, ADR-001, and Deployment guide
+submission/  Codveda Level 3 internship submission overview and demonstration verification guide
 ```
+
+_(Root packaging & CI files: `Dockerfile`, `.dockerignore`, and `.github/workflows/ci.yml`.)_
 
 ## Prerequisites & Local Setup
 
@@ -61,6 +63,21 @@ npm run db:verify                 # Inspect live tables, constraints, triggers, 
 - `auth:recover-super-admin` defaults to read-only `--mode=inspect`; mutating recovery requires explicit `--confirm=ROTATE_SUPER_ADMIN` or `--confirm=REPLACE_SUPER_ADMIN` (plus `--confirm-production` and `OPERATOR_REASON` in `NODE_ENV=production`).
 - Operational Pino audit logs emitted to stdout are not independently immutable/WORM without external log shipping; periodic cleanup of expired `refresh_tokens` (`cleanupQuiescentExpiredTokens`) is wired into `server/src/server.ts` via an in-process single-flight scheduler (`tokenCleanupScheduler.ts`).
 
+### Running Locally
+
+After installing dependencies, creating `.env`, running migrations, and bootstrapping the sole Super Administrator:
+
+```powershell
+# Terminal 1: Start Express API + Socket.IO server on http://127.0.0.1:5000
+npm run build:server
+npm run start --workspace=@ransora/server
+
+# Terminal 2: Start Vite React SPA dev server on http://localhost:5173 (proxies /api & /socket.io)
+npm run dev --workspace=@ransora/client
+```
+
+For single-origin production serving (`SERVE_CLIENT=true`), Docker packaging, and external managed PostgreSQL setup, see [Deployment & Operations Guide](docs/DEPLOYMENT.md).
+
 ## Verification & Quality Scripts
 
 | Script                 | Purpose                                                                                          |
@@ -75,6 +92,9 @@ npm run db:verify                 # Inspect live tables, constraints, triggers, 
 
 ## Documentation
 
+- [Deployment & Operations Guide](docs/DEPLOYMENT.md)
+- [Codveda Level 3 Submission Overview](submission/README.md)
+- [Demonstration & Verification Guide](submission/DEMO-AND-VERIFICATION.md)
 - [Frontend Architecture & Integration Specification](docs/FRONTEND.md)
 - [Real-Time Socket.IO Architecture & Security Specification](docs/REALTIME.md)
 - [REST API & HTTP Lifecycle Specification](docs/API.md)
@@ -82,6 +102,5 @@ npm run db:verify                 # Inspect live tables, constraints, triggers, 
 - [Database Architecture, Prisma 7 & Operational Guide](docs/DATABASE.md)
 - [Level 1 & Level 2 Technical Handover](docs/LEVEL-1-AND-LEVEL-2-TECHNICAL-HANDOVER.md)
 - [Level 3 Architecture & Phased Implementation Plan](docs/LEVEL-3-ARCHITECTURE-AND-PLAN.md)
-- [Codveda Level 3 Submission Summary](submission/README.md)
 
-_Current Stage: **Phase 5 Complete** (React 19 + TypeScript + Vite 6 application integrated with the Express 5 REST API and authenticated Socket.IO notification layer: in-memory JWT + cookie refresh mutex, declarative protected/role-gated routes, responsive navy/workspace UI design system, project/membership/ownership workflows, FTS task board, live notification inbox synchronization, and super-admin vs admin governance separation). Dockerization, CI pipeline, production deployment guide, and final Codveda submission packaging remain scheduled for Phase 6._
+_Current Stage: **Phases 1–6 Implemented Locally (Including Phase 6.7 Production CLI Hardening; Phase 6.8 Integration Audit Complete)** (Full-stack Express 5 + PostgreSQL 17 + Prisma 7 + Socket.IO + React 19 application, single-origin production serving, operator CLI hardening, multi-stage `Dockerfile`, GitHub Actions CI workflow, deployment guide, and Codveda submission materials; verified locally across formatting, Prisma schema validation, linting, TypeScript, production builds, 92 Node tests across 23 suites and 14 frontend tests across 5 files [106 combined tests passed], database schema verification, and compiled production static-serving and CLI checks. Local Docker image build/runtime execution, hosted GitHub Actions workflow runs, remote repository push, and live deployment remain pending.)_

@@ -13,6 +13,7 @@ import {
   DatabaseSafetyError,
   EnvConfigurationError,
   loadServerEnv,
+  type ServerEnvConfig,
 } from '../src/config/env.ts';
 import { createPrismaClientFromPool } from '../src/config/prisma.ts';
 import {
@@ -152,6 +153,26 @@ export async function bootstrapSuperAdmin(
   }
 }
 
+/**
+ * Loads validated environment settings for the Super Administrator bootstrap CLI
+ * without requiring web-only JWT secrets or `CORS_ORIGIN`, while rejecting
+ * test mode and enforcing database isolation safeguards.
+ */
+export function loadBootstrapSuperAdminCliEnv(
+  envSource: NodeJS.ProcessEnv = process.env,
+): ServerEnvConfig {
+  const env = loadServerEnv(envSource, {
+    requireAuthSecrets: false,
+    requireCorsOrigins: false,
+  });
+  if (env.nodeEnv === 'test') {
+    throw new DatabaseSafetyError(
+      'Super Admin bootstrap CLI is forbidden when NODE_ENV=test.',
+    );
+  }
+  return env;
+}
+
 async function runCli(): Promise<void> {
   assertNoSecretCliArguments(process.argv.slice(2));
 
@@ -161,12 +182,7 @@ async function runCli(): Promise<void> {
     );
   }
 
-  const env = loadServerEnv(process.env);
-  if (env.nodeEnv === 'test') {
-    throw new DatabaseSafetyError(
-      'Super Admin bootstrap CLI is forbidden when NODE_ENV=test.',
-    );
-  }
+  const env = loadBootstrapSuperAdminCliEnv(process.env);
 
   const pool = createDatabasePool(env.databaseUrl, { max: 2 });
   try {
