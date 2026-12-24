@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Compiled outputs & caches
+dist/
+build/
+*.tsbuildinfo
+server/src/generated/
+
+# Secret environment files (never commit real credentials)
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Explicitly allow safe environment templates
+!.env.example
+!client/.env.example
+!server/.env.example
+!**/.env.example
+
+# Logs & coverage
+logs/
+*.log
+npm-debug.log*
+coverage/
+
+# OS & editor metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo

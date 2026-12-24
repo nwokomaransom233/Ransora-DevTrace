@@ -1,0 +1,57 @@
+{
+  "name": "ransora-devtrace-level-3",
+  "version": "3.0.0",
+  "private": true,
+  "description": "Ransora DevTrace Level 3 — Multi-User Full-Stack & Real-Time Engineering Collaboration Platform",
+  "author": "Nwokoma Ransom Chidubem",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "build:shared": "npm run build --workspace=@ransora/shared",
+    "build:server": "npm run build:shared && npm run build --workspace=@ransora/server",
+    "build:client": "npm run build:shared && npm run build --workspace=@ransora/client",
+    "build": "npm run build:shared && npm run build:server && npm run build:client",
+    "prisma:validate": "npm run prisma:validate --workspace=@ransora/server",
+    "prisma:generate": "npm run prisma:generate --workspace=@ransora/server",
+    "db:preflight": "node server/db/preflight.ts",
+    "db:create": "node server/db/createDatabases.ts",
+    "db:migrate": "node server/db/migrate.ts",
+    "db:migrate:test": "node server/db/migrate.ts --target=test",
+    "db:seed": "node server/db/seeds/seedInitialData.ts",
+    "db:verify": "node server/db/verifySchema.ts",
+    "auth:bootstrap-super-admin": "node server/db/bootstrapSuperAdmin.ts",
+    "auth:recover-super-admin": "node server/db/recoverSuperAdmin.ts",
+    "typecheck:shared": "npm run typecheck --workspace=@ransora/shared",
+    "typecheck:server": "npm run build:shared && npm run typecheck --workspace=@ransora/server",
+    "typecheck:client": "npm run build:shared && npm run typecheck --workspace=@ransora/client",
+    "typecheck:tests": "npm run build:shared && npm run prisma:generate && tsc -p tests/tsconfig.json --noEmit && tsc -p tests/client/tsconfig.json --noEmit",
+    "typecheck": "npm run build:shared && npm run typecheck:shared && npm run typecheck --workspace=@ransora/server && npm run typecheck --workspace=@ransora/client && tsc -p tests/tsconfig.json --noEmit && tsc -p tests/client/tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test:shared": "npm run build:shared && node --test \"tests/shared/*.test.ts\"",
+    "test:db": "npm run build:shared && npm run prisma:generate && node --test --test-concurrency=1 \"tests/server/db*.test.ts\"",
+    "test:server": "npm run build:shared && npm run prisma:generate && node --test --test-concurrency=1 \"tests/server/*.test.ts\"",
+    "test:client": "npm run build:shared && npm run test --workspace=@ransora/client",
+    "test": "npm run build:shared && npm run prisma:generate && node --test --test-concurrency=1 \"tests/shared/*.test.ts\" \"tests/server/*.test.ts\" && npm run test --workspace=@ransora/client",
+    "check": "npm run lint && npm run format:check && npm run typecheck && npm run build && npm test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.4",
+    "@types/node": "^22.13.10",
+    "eslint": "^9.39.4",
+    "globals": "^17.0.0",
+    "prettier": "^3.8.1",
+    "socket.io-client": "^4.8.4",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.56.1"
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "name": "@ransora/server",
+  "version": "3.0.0",
+  "private": true,
+  "description": "Ransora DevTrace Level 3 Server Core — Environment Validation, Database Isolation Guards, and Error Conventions",
+  "type": "module",
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "@ransora/shared": "*",
+    "compression": "^1.8.1",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.2.1",
+    "helmet": "^9.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "pino-http": "^11.0.0",
+    "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "@types/compression": "^1.8.1",
+    "@types/cookie-parser": "^1.4.10",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/pg": "^8.23.1",
+    "prisma": "7.10.1"
+  },
+  "scripts": {
+    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
+    "prisma:validate": "prisma validate --config=prisma.config.ts",
+    "prisma:generate": "prisma generate --config=prisma.config.ts",
+    "build": "npm run prisma:generate && npm run clean && tsc -p tsconfig.json",
+    "typecheck": "npm run prisma:generate && tsc -p tsconfig.json --noEmit",
+    "start": "node dist/src/server.js"
+  }
+}

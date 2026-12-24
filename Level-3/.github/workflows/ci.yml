@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Quality Gates, Migrations, and Tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ransora_ci
+          POSTGRES_PASSWORD: ransora_ci_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ransora_ci -d postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+
+    env:
+      NODE_ENV: development
+      PORT: 5000
+      HOST: 127.0.0.1
+      DATABASE_URL: postgresql://ransora_ci:ransora_ci_password@127.0.0.1:5432/ransora_devtrace_l3
+      TEST_DATABASE_URL: postgresql://ransora_ci:ransora_ci_password@127.0.0.1:5432/ransora_devtrace_l3_test
+      JWT_ACCESS_SECRET: ci-only-nonprod-access-secret-minimum-32-chars
+      JWT_ACCESS_EXPIRES_IN: 15m
+      JWT_REFRESH_SECRET: ci-only-nonprod-refresh-secret-minimum-32-chars
+      JWT_REFRESH_EXPIRES_DAYS: 7
+      CORS_ORIGIN: http://localhost:5173
+      TRUST_PROXY: 'false'
+      SERVE_CLIENT: 'false'
+      LOG_LEVEL: warn
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies cleanly from lockfile
+        run: npm ci
+
+      - name: Check code formatting
+        run: npm run format:check
+
+      - name: Validate Prisma schema
+        run: npm run prisma:validate
+
+      - name: Build shared workspace contracts
+        run: npm run build:shared
+
+      - name: Generate Prisma Client
+        run: npm run prisma:generate
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run TypeScript typechecking
+        run: npm run typecheck
+
+      - name: Build production workspaces
+        run: npm run build
+
+      - name: Create isolated Level 3 CI databases
+        run: npm run db:create
+
+      - name: Run SQL-first migrations on CI development database
+        run: npm run db:migrate
+
+      - name: Run SQL-first migrations on CI test database
+        run: npm run db:migrate:test
+
+      - name: Verify live Level 3 schema integrity
+        run: npm run db:verify
+
+      - name: Run shared, backend, and frontend test suites
+        run: npm test
+
+  docker-build:
+    name: Docker Production Image Verification
+    runs-on: ubuntu-latest
+    needs: verify
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build production container image (no push)
+        run: docker build --file Dockerfile --tag ransora-devtrace-l3:ci .
+
+      - name: Verify non-root runtime user and absence of dev artifacts or source maps
+        run: |
+          set -euo pipefail
+          runtime_user="$(docker image inspect ransora-devtrace-l3:ci --format '{{.Config.User}}')"
+          test "$runtime_user" = "node"
+          docker run --rm --entrypoint sh ransora-devtrace-l3:ci -c '
+            test "$(id -u)" != "0"
+            test -f server/dist/src/server.js
+            test -f client/dist/index.html
+            test -d server/db/migrations
+            test ! -e server/src
+            test ! -e tests
+            test ! -e docs
+            test ! -e .env
+            test -z "$(find shared/dist server/dist client/dist -name "*.map")"
+          '
