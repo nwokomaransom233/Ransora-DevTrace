@@ -262,58 +262,159 @@ void describe('Phase P3.6 Mocked Unit Tests — Health Probes, Security Headers,
     const sink = createMemoryLogSink();
     const logger = createAppLogger({ level: 'info', stream: sink.stream });
 
-    let concurrentExecutions = 0;
-    let maxConcurrent = 0;
-    let totalExecutions = 0;
-    let shouldFail = false;
+    const createGate = (): { promise: Promise<void>; release: () => void } => {
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { promise, release };
+    };
 
-    const scheduler = createTokenCleanupScheduler({
-      refreshTokenRepository: {
-        cleanupQuiescentExpiredTokens: async () => {
-          totalExecutions += 1;
-          concurrentExecutions += 1;
-          maxConcurrent = Math.max(maxConcurrent, concurrentExecutions);
-          try {
-            await new Promise<void>((resolve) => {
-              setTimeout(resolve, 60);
-            });
-            if (shouldFail) {
-              throw new Error('postgresql://user:supersecret@db/l3 connection lost');
+    // Hold a referenced timer while awaiting gates because TokenCleanupScheduler
+    // intentionally calls timer.unref() in production.
+    const keepAlive = setInterval(() => undefined, 25);
+
+    try {
+      // 1. Interval-backed scheduler: verify overlap protection across timer ticks,
+      // stop() draining active work, and interval termination after stop().
+      const intervalSweepStarted = createGate();
+      const releaseIntervalSweep = createGate();
+      let intervalConcurrent = 0;
+      let intervalMaxConcurrent = 0;
+      let intervalExecutions = 0;
+
+      const intervalScheduler = createTokenCleanupScheduler({
+        refreshTokenRepository: {
+          cleanupQuiescentExpiredTokens: async () => {
+            intervalExecutions += 1;
+            intervalConcurrent += 1;
+            intervalMaxConcurrent = Math.max(intervalMaxConcurrent, intervalConcurrent);
+            intervalSweepStarted.release();
+            try {
+              await releaseIntervalSweep.promise;
+              return 1;
+            } finally {
+              intervalConcurrent -= 1;
             }
-            return 4;
-          } finally {
-            concurrentExecutions -= 1;
-          }
+          },
         },
-      },
-      logger,
-      intervalMs: 20,
-      retentionDays: 30,
-      batchSize: 500,
-    });
+        logger,
+        intervalMs: 20,
+        retentionDays: 30,
+        batchSize: 500,
+      });
 
-    scheduler.start();
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 95);
-    });
-    assert.equal(maxConcurrent, 1);
-    assert.ok(totalExecutions >= 1);
+      try {
+        intervalScheduler.start();
+        await intervalSweepStarted.promise;
+        assert.equal(intervalScheduler.isRunning(), true);
+        assert.equal(intervalExecutions, 1);
 
-    // Trigger explicit overlapping runOnce calls
-    await Promise.all([scheduler.runOnce(), scheduler.runOnce()]);
-    assert.equal(maxConcurrent, 1);
+        // Allow multiple 20ms interval ticks while the first sweep stays active
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 60);
+        });
+        const overlappingIntervalRun = await intervalScheduler.runOnce();
+        assert.equal(overlappingIntervalRun, null);
+        assert.equal(intervalMaxConcurrent, 1);
+        assert.equal(intervalExecutions, 1);
 
-    // Error during cleanup logs safely without throwing or leaking credentials
-    shouldFail = true;
-    const failedResult = await scheduler.runOnce();
-    assert.equal(failedResult, null);
+        // stop() drains the in-flight sweep before resolving
+        let stopResolved = false;
+        const stopPromise = intervalScheduler.stop().then(() => {
+          stopResolved = true;
+        });
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 20);
+        });
+        assert.equal(stopResolved, false);
 
-    // Stop while sweep is in progress waits cleanly for completion
-    shouldFail = false;
-    const inFlight = scheduler.runOnce();
-    await scheduler.stop();
-    await inFlight;
-    assert.equal(scheduler.isRunning(), false);
+        releaseIntervalSweep.release();
+        await stopPromise;
+        assert.equal(stopResolved, true);
+        assert.equal(intervalScheduler.isRunning(), false);
+        assert.equal(intervalExecutions, 1);
+
+        // Confirm interval is terminated and post-stop manual sweeps are ignored
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 50);
+        });
+        assert.equal(await intervalScheduler.runOnce(), null);
+        assert.equal(intervalExecutions, 1);
+      } finally {
+        releaseIntervalSweep.release();
+        await intervalScheduler.stop();
+      }
+
+      // 2. Manual deterministic scheduler (no background interval): verify explicit
+      // overlap skipping, then execute a settled independent sweep that fails safely.
+      const manualSweepStarted = createGate();
+      const activeSweepGate = createGate();
+      let manualConcurrent = 0;
+      let manualMaxConcurrent = 0;
+      let manualExecutions = 0;
+      let blockFirstSweep = true;
+      let shouldFail = false;
+
+      const scheduler = createTokenCleanupScheduler({
+        refreshTokenRepository: {
+          cleanupQuiescentExpiredTokens: async () => {
+            manualExecutions += 1;
+            manualConcurrent += 1;
+            manualMaxConcurrent = Math.max(manualMaxConcurrent, manualConcurrent);
+            manualSweepStarted.release();
+            try {
+              if (blockFirstSweep) {
+                await activeSweepGate.promise;
+              }
+              if (shouldFail) {
+                throw new Error('postgresql://user:supersecret@db/l3 connection lost');
+              }
+              return 4;
+            } finally {
+              manualConcurrent -= 1;
+            }
+          },
+        },
+        logger,
+        intervalMs: 60_000,
+        retentionDays: 30,
+        batchSize: 500,
+      });
+
+      try {
+        const firstRunPromise = scheduler.runOnce();
+        await manualSweepStarted.promise;
+        assert.equal(scheduler.isRunning(), true);
+
+        // Explicit overlapping runOnce() while first sweep is active skips cleanly
+        const skippedOverlapResult = await scheduler.runOnce();
+        assert.equal(skippedOverlapResult, null);
+        assert.equal(manualMaxConcurrent, 1);
+        assert.equal(manualExecutions, 1);
+
+        blockFirstSweep = false;
+        activeSweepGate.release();
+        assert.equal(await firstRunPromise, 4);
+        assert.equal(scheduler.isRunning(), false);
+
+        // Only after prior sweep has completely settled, run the failing sweep
+        shouldFail = true;
+        const executionsBeforeFailure = manualExecutions;
+        const failedResult = await scheduler.runOnce();
+        assert.equal(manualExecutions, executionsBeforeFailure + 1);
+        assert.equal(failedResult, null);
+        assert.equal(scheduler.isRunning(), false);
+
+        await scheduler.stop();
+        assert.equal(scheduler.isRunning(), false);
+      } finally {
+        activeSweepGate.release();
+        await scheduler.stop();
+      }
+    } finally {
+      clearInterval(keepAlive);
+    }
 
     const rawLogs = sink.getRawOutput();
     assert.equal(rawLogs.includes('supersecret'), false);
