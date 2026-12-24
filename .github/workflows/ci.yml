@@ -69,6 +69,12 @@ jobs:
       - name: Validate Prisma schema
         run: npm run prisma:validate
 
+      - name: Build shared workspace contracts
+        run: npm run build:shared
+
+      - name: Generate Prisma Client
+        run: npm run prisma:generate
+
       - name: Run ESLint
         run: npm run lint
 
