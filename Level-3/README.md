@@ -9,7 +9,7 @@ Full-stack multi-user engineering project and task collaboration platform with a
   2. **Task 2 — WebSockets for Real-Time Communication** (Socket.IO, Bidirectional Updates, Live Application Updates, User-Specific Notifications, Efficient Connection/Event Management, Socket Authentication & Authorisation)
 - **Excluded:** Task 3 (GraphQL API Development) — zero GraphQL dependencies or endpoints.
 
-> **Strict Workspace & Database Isolation:** This repository (`C:/Users/USER/Downloads/Ransora-DevTrace-Level-3`) is completely independent from Level 1 (`Ransora-DevTrace-Lite`) and Level 2 (`Ransora-DevTrace-Level-2`). Level 3 uses exclusively `ransora_devtrace_l3` (development) and `ransora_devtrace_l3_test` (automated tests) and blocks Level 1/2 databases (`ransora_devtrace`, `ransora_devtrace_test`, `ransora_devtrace_lite`) at configuration, migration, seed, and test verification layers.
+> **Strict Workspace & Database Isolation:** This Level 3 application inside the central monorepo (`C:/Users/USER/Downloads/Ransora-DevTrace/Level-3`) is completely independent from `Level-1/` (`Ransora-DevTrace-Lite`) and `Level-2/` (`Ransora-DevTrace-Level-2`). Level 3 uses exclusively `ransora_devtrace_l3` (development) and `ransora_devtrace_l3_test` (automated tests) in local/CI mode, and blocks Level 1/2/system databases (`ransora_devtrace`, `ransora_devtrace_test`, `ransora_devtrace_lite`, `postgres`, `template0`, `template1`) at configuration, migration, seed, operator CLI, and test verification layers.
 
 ## Monorepo Layout (Phase 6 Production-Ready Full-Stack & Real-Time Application)
 
@@ -22,7 +22,7 @@ docs/        Handover baseline, Level 3 architecture & plan, PostgreSQL/Prisma g
 submission/  Codveda Level 3 internship submission overview and demonstration verification guide
 ```
 
-_(Root packaging & CI files: `Dockerfile`, `.dockerignore`, and `.github/workflows/ci.yml`.)_
+_(Packaging & CI files: `Level-3/Dockerfile`, `Level-3/.dockerignore`, standalone `.github/workflows/ci.yml`, and central monorepo CI [`../.github/workflows/level-3-ci.yml`](../.github/workflows/level-3-ci.yml).)_
 
 ## Prerequisites & Local Setup
 
@@ -103,4 +103,4 @@ For single-origin production serving (`SERVE_CLIENT=true`), Docker packaging, an
 - [Level 1 & Level 2 Technical Handover](docs/LEVEL-1-AND-LEVEL-2-TECHNICAL-HANDOVER.md)
 - [Level 3 Architecture & Phased Implementation Plan](docs/LEVEL-3-ARCHITECTURE-AND-PLAN.md)
 
-_Current Stage: **Phases 1–6 Implemented Locally (Including Phase 6.7 Production CLI Hardening; Phase 6.8 Integration Audit Complete)** (Full-stack Express 5 + PostgreSQL 17 + Prisma 7 + Socket.IO + React 19 application, single-origin production serving, operator CLI hardening, multi-stage `Dockerfile`, GitHub Actions CI workflow, deployment guide, and Codveda submission materials; verified locally across formatting, Prisma schema validation, linting, TypeScript, production builds, 92 Node tests across 23 suites and 14 frontend tests across 5 files [106 combined tests passed], database schema verification, and compiled production static-serving and CLI checks. Local Docker image build/runtime execution, hosted GitHub Actions workflow runs, remote repository push, and live deployment remain pending.)_
+_Current Stage: **Phases 1–7.5N Implemented Locally (Production Hardening Complete; Pending Commit, Hosted CI & Cloud Deployment)** (Full-stack Express 5 + PostgreSQL 17 + Prisma 7 + Socket.IO + React 19 application, single-origin production serving, schema-aware readiness probing, bounded HTTP/Socket rate limiting, Render Free + Neon Free migration/driver safety hardening, multi-stage `Dockerfile`, central GitHub Actions CI [`../.github/workflows/level-3-ci.yml`](../.github/workflows/level-3-ci.yml), deployment guide, and Codveda submission materials. Baseline monorepo commit `7891ef1` previously passed hosted CI (`106` tests + `docker-build`); locally after Phase 7.5N edits inside `C:/Users/USER/Downloads/Ransora-DevTrace/Level-3`, formatting, Prisma schema validation, linting, TypeScript, production builds, **69** non-DB Node unit tests across **16** suites, and **14** Vitest frontend tests across **5** files (**83** locally executed tests passed out of **113** total test inventory) passed, while the **7** live-PostgreSQL integration suites (**30** tests) remain pending local `.env` credentials or committed/pushed hosted CI execution on `postgres:17-alpine`, and local Docker execution plus live Render Free / Neon Free cloud deployment remain pending.)_

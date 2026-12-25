@@ -42,20 +42,25 @@ export function createHealthService(deps: HealthServiceDependencies): HealthServ
 
     async getReadiness(): Promise<ReadinessCheckResult> {
       let connected = false;
+      let schemaReady = false;
       try {
         const dbHealth = await deps.checkDbHealth();
         connected = dbHealth.connected === true;
+        schemaReady = dbHealth.schemaReady !== false;
       } catch {
         connected = false;
+        schemaReady = false;
       }
 
+      const ready = connected && schemaReady;
+
       return {
-        ready: connected,
+        ready,
         payload: {
-          status: connected ? 'ok' : 'degraded',
+          status: ready ? 'ok' : 'degraded',
           check: 'readiness',
           service: HEALTH_SERVICE_NAME,
-          database: connected ? 'connected' : 'disconnected',
+          database: ready ? 'connected' : 'disconnected',
           uptimeSeconds: Math.max(0, Math.floor(getUptimeSeconds())),
           timestamp: getNow().toISOString(),
         },

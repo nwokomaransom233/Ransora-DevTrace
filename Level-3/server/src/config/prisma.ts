@@ -3,6 +3,7 @@ import pg from 'pg';
 
 import { PrismaClient } from '../generated/prisma/client.ts';
 import { closePool, getPool, type Queryable } from './db.ts';
+import type { ServerEnvConfig } from './env.ts';
 
 let sharedPrismaClient: PrismaClient | null = null;
 let sharedPrismaPool: pg.Pool | null = null;
@@ -82,8 +83,8 @@ export function createPrismaClientFromQueryable(queryable: Queryable): PrismaCli
  * `pg.Pool` from `config/db.ts`. Automatically rebuilds if `closePool()` created a
  * fresh pool (for example, between isolated test runs).
  */
-export function getPrismaClient(): PrismaClient {
-  const activePool = getPool();
+export function getPrismaClient(envConfig?: ServerEnvConfig): PrismaClient {
+  const activePool = getPool(envConfig);
   if (sharedPrismaClient && sharedPrismaPool === activePool) {
     return sharedPrismaClient;
   }

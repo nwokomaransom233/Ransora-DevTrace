@@ -259,7 +259,7 @@ export function createConfiguredApp(
   const app = express();
 
   app.disable('x-powered-by');
-  app.set('trust proxy', env.trustProxy ? 1 : false);
+  app.set('trust proxy', env.trustProxy ? env.trustProxyHops : false);
 
   app.use(helmet());
   app.use(

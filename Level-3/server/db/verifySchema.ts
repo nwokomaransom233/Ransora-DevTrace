@@ -2,21 +2,53 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { checkDatabaseHealth, createDatabasePool } from '../src/config/db.ts';
-import { loadServerEnv, type SafeDatabaseTarget } from '../src/config/env.ts';
+import {
+  DatabaseSafetyError,
+  loadServerEnv,
+  type SafeDatabaseTarget,
+  type ServerEnvConfig,
+} from '../src/config/env.ts';
+import {
+  resolveInjectedNodeEnv,
+  verifyOperatorDatabaseTarget,
+} from './operatorDbSafety.ts';
 
 async function inspectSchemaState(
   label: string,
   connectionString: string,
   target: SafeDatabaseTarget,
+  envSource: NodeJS.ProcessEnv,
+  allowTestDatabase: boolean,
 ): Promise<void> {
   const pool = createDatabasePool(connectionString, { max: 1 });
 
   try {
+    const client = await pool.connect();
+    try {
+      await verifyOperatorDatabaseTarget(client, {
+        envSource,
+        allowTestDatabase,
+        operationName: 'Schema verification',
+      });
+    } finally {
+      client.release();
+    }
+
     const health = await checkDatabaseHealth(pool);
+    if (!health.connected) {
+      throw new Error(
+        `Database connectivity check failed on "${target.databaseName}" (${health.errorCode ?? 'DB_CONNECTION_ERROR'}).`,
+      );
+    }
+    if (health.schemaReady === false) {
+      throw new Error(
+        `Schema verification failed on "${target.databaseName}": required Level 3 tables or applied migrations are missing.`,
+      );
+    }
     const tablesResult = await pool.query<{ table_name: string }>(
       `SELECT table_name
        FROM information_schema.tables
-       WHERE table_schema = 'public'
+       WHERE table_schema = current_schema()
        ORDER BY table_name ASC;`,
     );
 
@@ -34,7 +66,7 @@ async function inspectSchemaState(
        FROM pg_constraint con
        INNER JOIN pg_class rel ON rel.oid = con.conrelid
        INNER JOIN pg_namespace nsp ON nsp.oid = con.connamespace
-       WHERE nsp.nspname = 'public'
+       WHERE nsp.nspname = current_schema()
        ORDER BY rel.relname ASC, con.conname ASC;`,
     );
 
@@ -52,7 +84,7 @@ async function inspectSchemaState(
        FROM pg_trigger tg
        INNER JOIN pg_class rel ON rel.oid = tg.tgrelid
        INNER JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
-       WHERE nsp.nspname = 'public' AND NOT tg.tgisinternal
+       WHERE nsp.nspname = current_schema() AND NOT tg.tgisinternal
        ORDER BY rel.relname ASC, tg.tgname ASC;`,
     );
 
@@ -62,7 +94,7 @@ async function inspectSchemaState(
     }>(
       `SELECT tablename, indexname
        FROM pg_indexes
-       WHERE schemaname = 'public'
+       WHERE schemaname = current_schema()
        ORDER BY tablename ASC, indexname ASC;`,
     );
 
@@ -123,14 +155,73 @@ async function inspectSchemaState(
   }
 }
 
-export async function verifyBothDatabases(): Promise<void> {
-  const env = loadServerEnv(process.env, { requireTestDatabase: true });
-  if (!env.testDatabaseUrl || !env.testDbTarget) {
-    throw new Error('TEST_DATABASE_URL is required for full verification.');
+/**
+ * Loads validated environment settings for `db:verify`, permitting single-database
+ * inspection of `DATABASE_URL` in production without web JWT/CORS secrets or
+ * `TEST_DATABASE_URL`, while still enforcing `TEST_DATABASE_URL` isolation in dev/test.
+ */
+export function loadVerifySchemaCliEnv(
+  envSource: NodeJS.ProcessEnv = process.env,
+): ServerEnvConfig {
+  const nodeEnv = resolveInjectedNodeEnv(envSource);
+  if (nodeEnv === 'production') {
+    if (envSource.TEST_DATABASE_URL && envSource.TEST_DATABASE_URL.trim().length > 0) {
+      throw new DatabaseSafetyError(
+        'Production schema verification forbids setting TEST_DATABASE_URL.',
+      );
+    }
+    return loadServerEnv(envSource, {
+      requireTestDatabase: false,
+      requireAuthSecrets: false,
+      requireCorsOrigins: false,
+    });
   }
 
-  await inspectSchemaState('Development Database', env.databaseUrl, env.devDbTarget);
-  await inspectSchemaState('Test Database', env.testDatabaseUrl, env.testDbTarget);
+  return loadServerEnv(envSource, {
+    requireTestDatabase: true,
+    requireAuthSecrets: false,
+    requireCorsOrigins: false,
+  });
+}
+
+export async function verifyDatabases(
+  envSource: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  const env = loadVerifySchemaCliEnv(envSource);
+
+  if (env.nodeEnv === 'production') {
+    await inspectSchemaState(
+      'Production Database',
+      env.databaseUrl,
+      env.devDbTarget,
+      envSource,
+      false,
+    );
+    return;
+  }
+
+  if (!env.testDatabaseUrl || !env.testDbTarget) {
+    throw new Error('TEST_DATABASE_URL is required for non-production verification.');
+  }
+
+  await inspectSchemaState(
+    'Development Database',
+    env.databaseUrl,
+    env.devDbTarget,
+    envSource,
+    false,
+  );
+  await inspectSchemaState(
+    'Test Database',
+    env.testDatabaseUrl,
+    env.testDbTarget,
+    envSource,
+    true,
+  );
+}
+
+export async function verifyBothDatabases(): Promise<void> {
+  await verifyDatabases(process.env);
 }
 
 const isExecutedDirectly =
@@ -138,7 +229,7 @@ const isExecutedDirectly =
   import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
 if (isExecutedDirectly) {
-  verifyBothDatabases().catch((error: unknown) => {
+  verifyDatabases().catch((error: unknown) => {
     const message =
       error instanceof Error ? error.message : 'Unknown verification error.';
     console.error(`[db:verify] Failed: ${message}`);

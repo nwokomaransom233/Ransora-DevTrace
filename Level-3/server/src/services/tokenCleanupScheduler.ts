@@ -11,6 +11,7 @@ export interface TokenCleanupSchedulerDependencies {
     'cleanupQuiescentExpiredTokens'
   >;
   readonly logger: AppLogger;
+  readonly checkDatabaseReady?: () => Promise<boolean>;
   readonly intervalMs?: number;
   readonly retentionDays?: number;
   readonly batchSize?: number;
@@ -56,6 +57,23 @@ export function createTokenCleanupScheduler(
     }
 
     try {
+      if (deps.checkDatabaseReady) {
+        const dbReady = await deps.checkDatabaseReady();
+        if (stopped) {
+          return null;
+        }
+        if (!dbReady) {
+          deps.logger.warn(
+            {
+              retentionDays,
+              batchSize,
+            },
+            'Skipping refresh-token cleanup sweep because PostgreSQL or required schema is not ready.',
+          );
+          return null;
+        }
+      }
+
       const deletedCount =
         await deps.refreshTokenRepository.cleanupQuiescentExpiredTokens(
           retentionDays,

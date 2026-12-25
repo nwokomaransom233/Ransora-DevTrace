@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http';
+import { isIP } from 'node:net';
 
 export const DEFAULT_SOCKET_HANDSHAKE_WINDOW_MS = 60_000;
 export const DEFAULT_SOCKET_HANDSHAKE_MAX_ATTEMPTS = 40;
@@ -11,6 +12,7 @@ export interface HandshakeRateLimiterOptions {
   readonly windowMs?: number;
   readonly maxAttempts?: number;
   readonly trustProxy?: boolean;
+  readonly trustProxyHops?: number;
   readonly now?: () => number;
 }
 
@@ -40,23 +42,53 @@ function normalizeRemoteAddress(rawAddress: string | undefined): string {
   return trimmed;
 }
 
+function resolveTrustedProxyHops(
+  trustProxy: boolean | number | undefined,
+  explicitHops?: number,
+): number {
+  if (typeof trustProxy === 'number') {
+    return Number.isFinite(trustProxy) && trustProxy > 0 ? Math.trunc(trustProxy) : 0;
+  }
+  if (!trustProxy) {
+    return 0;
+  }
+  if (explicitHops !== undefined && Number.isFinite(explicitHops) && explicitHops > 0) {
+    return Math.trunc(explicitHops);
+  }
+  return 1;
+}
+
 export function extractHandshakeClientIp(
   req: IncomingMessage,
-  trustProxy: boolean,
+  trustProxy: boolean | number,
 ): string {
-  if (trustProxy) {
-    const rawForwarded = req.headers['x-forwarded-for'];
-    const headerStr = Array.isArray(rawForwarded) ? rawForwarded[0] : rawForwarded;
-    if (typeof headerStr === 'string' && headerStr.trim().length > 0) {
-      const firstHop = headerStr.split(',')[0];
-      const normalized = normalizeRemoteAddress(firstHop);
-      if (normalized !== 'unknown') {
-        return normalized;
-      }
-    }
+  const fallbackIp = normalizeRemoteAddress(req.socket?.remoteAddress);
+  const trustedHops = resolveTrustedProxyHops(trustProxy);
+  if (trustedHops <= 0) {
+    return fallbackIp;
   }
 
-  return normalizeRemoteAddress(req.socket?.remoteAddress);
+  const rawForwarded = req.headers['x-forwarded-for'];
+  const headerStr = Array.isArray(rawForwarded) ? rawForwarded.join(',') : rawForwarded;
+  if (typeof headerStr !== 'string' || headerStr.trim().length === 0) {
+    return fallbackIp;
+  }
+
+  const hops = headerStr
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+
+  // Align with Express `trust proxy: N`: skip up to (N - 1) rightmost proxy
+  // entries appended behind the immediate proxy socket (`hops.length - N`).
+  const targetIndex = Math.max(0, hops.length - trustedHops);
+  const candidate = hops[targetIndex];
+  if (!candidate) {
+    return fallbackIp;
+  }
+
+  const normalized = normalizeRemoteAddress(candidate);
+  return isIP(normalized) !== 0 ? normalized : fallbackIp;
 }
 
 /**
@@ -70,7 +102,7 @@ export function createHandshakeRateLimiter(
 ): HandshakeRateLimiter {
   const windowMs = options.windowMs ?? DEFAULT_SOCKET_HANDSHAKE_WINDOW_MS;
   const maxAttempts = options.maxAttempts ?? DEFAULT_SOCKET_HANDSHAKE_MAX_ATTEMPTS;
-  const trustProxy = options.trustProxy ?? false;
+  const trustedHops = resolveTrustedProxyHops(options.trustProxy, options.trustProxyHops);
   const now = options.now ?? (() => Date.now());
 
   if (!Number.isInteger(windowMs) || windowMs < 100) {
@@ -98,7 +130,7 @@ export function createHandshakeRateLimiter(
     consume(req: IncomingMessage): RateCheckResult {
       const currentTimeMs = now();
       const cutoff = currentTimeMs - windowMs;
-      const clientIp = extractHandshakeClientIp(req, trustProxy);
+      const clientIp = extractHandshakeClientIp(req, trustedHops);
 
       if (buckets.size >= MAX_TRACKED_IP_BUCKETS && !buckets.has(clientIp)) {
         pruneExpiredBuckets(currentTimeMs);

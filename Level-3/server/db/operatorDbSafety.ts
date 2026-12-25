@@ -25,7 +25,7 @@ const PROHIBITED_SECRET_CLI_FLAGS = [
 export function resolveInjectedNodeEnv(
   envSource: NodeJS.ProcessEnv = process.env,
 ): NodeEnvironment {
-  const raw = envSource.NODE_ENV ?? process.env.NODE_ENV;
+  const raw = envSource.NODE_ENV;
   if (!raw || raw.trim() === '') {
     return 'development';
   }

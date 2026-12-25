@@ -4,8 +4,11 @@ import { Writable } from 'node:stream';
 import { describe, it } from 'node:test';
 
 import type { ApiErrorResponse, ApiSuccessResponse } from '@ransora/shared';
+import express from 'express';
+import pg from 'pg';
 
 import { createApp } from '../../server/src/app.ts';
+import { checkDatabaseHealth } from '../../server/src/config/db.ts';
 import {
   EnvConfigurationError,
   loadServerEnv,
@@ -13,6 +16,10 @@ import {
 } from '../../server/src/config/env.ts';
 import type { PrismaClient } from '../../server/src/generated/prisma/client.ts';
 import { createAppLogger } from '../../server/src/logging/logger.ts';
+import {
+  BoundedMemoryRateLimitStore,
+  createRateLimiters,
+} from '../../server/src/middleware/rateLimiters.ts';
 import { startServer } from '../../server/src/server.ts';
 import { createTokenCleanupScheduler } from '../../server/src/services/tokenCleanupScheduler.ts';
 
@@ -96,6 +103,7 @@ async function withEphemeralHttpApp<T>(
 void describe('Phase P3.6 Mocked Unit Tests — Health Probes, Security Headers, Token Cleanup & Shutdown Lifecycle', () => {
   void it('distinguishes liveness from dependency readiness, enforces health rate-limit exemptions, and avoids internal info leakage', async () => {
     let dbConnected = true;
+    let schemaReady = true;
     let dbChecksCount = 0;
 
     const app = createApp({
@@ -103,10 +111,29 @@ void describe('Phase P3.6 Mocked Unit Tests — Health Probes, Security Headers,
       resolvePrisma: () => ({}) as PrismaClient,
       checkDbHealth: () => {
         dbChecksCount += 1;
+        if (!dbConnected) {
+          return Promise.resolve({
+            connected: false,
+            schemaReady: false,
+            latencyMs: 2.0,
+            errorCode: 'ECONNREFUSED',
+          });
+        }
         return Promise.resolve(
-          dbConnected
-            ? { connected: true, databaseName: 'secret_internal_db', latencyMs: 1.5 }
-            : { connected: false, latencyMs: 2.0, errorCode: 'ECONNREFUSED' },
+          schemaReady
+            ? {
+                connected: true,
+                schemaReady: true,
+                databaseName: 'secret_internal_db',
+                latencyMs: 1.5,
+              }
+            : {
+                connected: true,
+                schemaReady: false,
+                databaseName: 'secret_internal_db',
+                latencyMs: 1.8,
+                errorCode: 'SCHEMA_NOT_READY',
+              },
         );
       },
       logger: createAppLogger({ level: 'silent' }),
@@ -176,8 +203,24 @@ void describe('Phase P3.6 Mocked Unit Tests — Health Probes, Security Headers,
         assert.equal(degradedJson.error.code, 'DATABASE_UNAVAILABLE');
       }
 
+      // Connected but unmigrated/empty schema: liveness stays 200, readiness returns safe 503
+      dbConnected = true;
+      schemaReady = false;
+      assert.equal((await fetch(`${baseUrl}/api/health/live`)).status, 200);
+      for (const path of ['/api/health', '/api/health/ready']) {
+        const unmigrated = await fetch(`${baseUrl}${path}`);
+        assert.equal(unmigrated.status, 503);
+        const unmigratedText = await unmigrated.text();
+        assert.equal(unmigratedText.includes('SCHEMA_NOT_READY'), false);
+        assert.equal(unmigratedText.includes('secret_internal_db'), false);
+        const unmigratedJson = JSON.parse(unmigratedText) as ApiErrorResponse;
+        assert.equal(unmigratedJson.success, false);
+        assert.equal(unmigratedJson.error.code, 'DATABASE_UNAVAILABLE');
+      }
+
       // Operational health checks are never blocked by apiRateLimiter even after > 2 calls
       dbConnected = true;
+      schemaReady = true;
       for (let i = 0; i < 6; i += 1) {
         assert.equal((await fetch(`${baseUrl}/api/health/live`)).status, 200);
         assert.equal((await fetch(`${baseUrl}/api/health/ready`)).status, 200);
@@ -412,6 +455,29 @@ void describe('Phase P3.6 Mocked Unit Tests — Health Probes, Security Headers,
         activeSweepGate.release();
         await scheduler.stop();
       }
+
+      // 3. DB-readiness gate prevents cleanup sweeps against an unavailable/unmigrated DB
+      let dbReadyForCleanup = false;
+      let gatedSweepCalls = 0;
+      const gatedScheduler = createTokenCleanupScheduler({
+        refreshTokenRepository: {
+          cleanupQuiescentExpiredTokens: () => {
+            gatedSweepCalls += 1;
+            return Promise.resolve(2);
+          },
+        },
+        logger,
+        checkDatabaseReady: () => Promise.resolve(dbReadyForCleanup),
+        intervalMs: 60_000,
+      });
+
+      assert.equal(await gatedScheduler.runOnce(), null);
+      assert.equal(gatedSweepCalls, 0);
+
+      dbReadyForCleanup = true;
+      assert.equal(await gatedScheduler.runOnce(), 2);
+      assert.equal(gatedSweepCalls, 1);
+      await gatedScheduler.stop();
     } finally {
       clearInterval(keepAlive);
     }
@@ -423,7 +489,7 @@ void describe('Phase P3.6 Mocked Unit Tests — Health Probes, Security Headers,
     assert.equal(errorLog.errorName, 'Error');
   });
 
-  void it('fails startup fast when DB health fails and executes idempotent server shutdown cleanly', async () => {
+  void it('rejects invalid startup configuration fast, starts degraded without crashing when DB wakes slowly, and cancels warmup on shutdown cleanly', async () => {
     await assert.rejects(
       () =>
         startServer({
@@ -442,36 +508,101 @@ void describe('Phase P3.6 Mocked Unit Tests — Health Probes, Security Headers,
       EnvConfigurationError,
     );
 
-    let failedStartCloseCalls = 0;
-    await assert.rejects(
-      () =>
-        startServer({
-          envSource: {
-            NODE_ENV: 'test',
-            HOST: '127.0.0.1',
-            PORT: '5000',
-            DATABASE_URL: 'postgresql://u:p@localhost:5432/ransora_devtrace_l3',
-            TEST_DATABASE_URL: 'postgresql://u:p@localhost:5432/ransora_devtrace_l3_test',
-            JWT_ACCESS_SECRET: UNIT_ACCESS_SECRET,
-            JWT_REFRESH_SECRET: UNIT_REFRESH_SECRET,
-          },
-          listenPort: 0,
-          checkDbHealth: () =>
-            Promise.resolve({
-              connected: false,
-              latencyMs: 1,
-              errorCode: 'ECONNREFUSED',
-            }),
-          closeDatabase: () => {
-            failedStartCloseCalls += 1;
-            return Promise.resolve();
-          },
-          logger: createAppLogger({ level: 'silent' }),
-          registerSignalHandlers: false,
+    // Temporary DB unavailability starts HTTP listener cleanly (live=200, ready=503) and recovers once DB connects
+    let degradedDbConnected = false;
+    let degradedSchemaReady = false;
+    let warmupAttempts = 0;
+    let degradedCloseCalls = 0;
+
+    const degradedHandle = await startServer({
+      envSource: {
+        NODE_ENV: 'test',
+        HOST: '127.0.0.1',
+        PORT: '5000',
+        DATABASE_URL: 'postgresql://u:p@localhost:5432/ransora_devtrace_l3',
+        TEST_DATABASE_URL: 'postgresql://u:p@localhost:5432/ransora_devtrace_l3_test',
+        JWT_ACCESS_SECRET: UNIT_ACCESS_SECRET,
+        JWT_REFRESH_SECRET: UNIT_REFRESH_SECRET,
+      },
+      listenPort: 0,
+      startupDbProbeMaxAttempts: 2,
+      startupDbProbeRetryDelayMs: 25,
+      checkDbHealth: () => {
+        warmupAttempts += 1;
+        return Promise.resolve({
+          connected: degradedDbConnected,
+          schemaReady: degradedSchemaReady,
+          latencyMs: 1,
+          ...(degradedDbConnected ? {} : { errorCode: 'HEALTH_CHECK_TIMEOUT' }),
+        });
+      },
+      closeDatabase: () => {
+        degradedCloseCalls += 1;
+        return Promise.resolve();
+      },
+      logger: createAppLogger({ level: 'silent' }),
+      registerSignalHandlers: false,
+    });
+
+    try {
+      await degradedHandle.waitForStartupProbe();
+      assert.equal(warmupAttempts, 2);
+
+      const liveDegraded = await fetch(
+        `http://127.0.0.1:${degradedHandle.port}/api/health/live`,
+      );
+      assert.equal(liveDegraded.status, 200);
+
+      const readyDegraded = await fetch(
+        `http://127.0.0.1:${degradedHandle.port}/api/health/ready`,
+      );
+      assert.equal(readyDegraded.status, 503);
+
+      // Simulate Neon wake + migrated schema readiness recovery without restarting process
+      degradedDbConnected = true;
+      degradedSchemaReady = true;
+      const readyRecovered = await fetch(
+        `http://127.0.0.1:${degradedHandle.port}/api/health/ready`,
+      );
+      assert.equal(readyRecovered.status, 200);
+    } finally {
+      await degradedHandle.shutdown('SIGTERM');
+    }
+    assert.equal(degradedCloseCalls, 1);
+
+    // Shutdown cancels long warmup retry sleep immediately instead of hanging
+    let abortCloseCalls = 0;
+    const cancellingHandle = await startServer({
+      envSource: {
+        NODE_ENV: 'test',
+        HOST: '127.0.0.1',
+        PORT: '5000',
+        DATABASE_URL: 'postgresql://u:p@localhost:5432/ransora_devtrace_l3',
+        TEST_DATABASE_URL: 'postgresql://u:p@localhost:5432/ransora_devtrace_l3_test',
+        JWT_ACCESS_SECRET: UNIT_ACCESS_SECRET,
+        JWT_REFRESH_SECRET: UNIT_REFRESH_SECRET,
+      },
+      listenPort: 0,
+      startupDbProbeMaxAttempts: 2,
+      startupDbProbeRetryDelayMs: 10_000,
+      checkDbHealth: () =>
+        Promise.resolve({
+          connected: false,
+          schemaReady: false,
+          latencyMs: 1,
+          errorCode: 'ECONNREFUSED',
         }),
-      /Failed initial PostgreSQL connectivity check/,
-    );
-    assert.equal(failedStartCloseCalls, 1);
+      closeDatabase: () => {
+        abortCloseCalls += 1;
+        return Promise.resolve();
+      },
+      logger: createAppLogger({ level: 'silent' }),
+      registerSignalHandlers: false,
+    });
+    const startedCloseAt = Date.now();
+    await cancellingHandle.shutdown('SIGINT');
+    assert.ok(Date.now() - startedCloseAt < 2_000);
+    assert.equal(abortCloseCalls, 1);
 
     // Boot cleanly on ephemeral port, serve HTTP request, then verify idempotent shutdown
     let dbCloseCount = 0;
@@ -491,7 +622,8 @@ void describe('Phase P3.6 Mocked Unit Tests — Health Probes, Security Headers,
         ({
           $executeRaw: () => Promise.resolve(0),
         }) as unknown as PrismaClient,
-      checkDbHealth: () => Promise.resolve({ connected: true, latencyMs: 1 }),
+      checkDbHealth: () =>
+        Promise.resolve({ connected: true, schemaReady: true, latencyMs: 1 }),
       closeDatabase: () => {
         dbCloseCount += 1;
         return Promise.resolve();
@@ -501,6 +633,7 @@ void describe('Phase P3.6 Mocked Unit Tests — Health Probes, Security Headers,
       registerSignalHandlers: false,
     });
 
+    await handle.waitForStartupProbe();
     assert.ok(handle.port > 0);
     assert.equal(handle.server.listening, true);
 
@@ -511,5 +644,226 @@ void describe('Phase P3.6 Mocked Unit Tests — Health Probes, Security Headers,
     await Promise.all([handle.shutdown('SIGTERM'), handle.shutdown('SIGINT')]);
     assert.equal(handle.server.listening, false);
     assert.equal(dbCloseCount, 1);
+  });
+
+  void it('aborts an actively stalled startup DB warmup probe immediately on SIGTERM without waiting 10s, retries, unhandled rejections, or post-close DB use', async () => {
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown): void => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    try {
+      let dbClosed = false;
+      let dbCloseCalls = 0;
+      let probeCalls = 0;
+      let releaseBeforeDbClose: boolean | null = null;
+      let resolveQueryStarted!: () => void;
+      const queryStartedPromise = new Promise<void>((resolve) => {
+        resolveQueryStarted = resolve;
+      });
+
+      class StalledQueryPool extends pg.Pool {
+        public readonly destroyArgs: Array<boolean | Error | undefined> = [];
+        public readonly queriesAfterClose: string[] = [];
+        public releaseCalls = 0;
+
+        public constructor() {
+          super({ max: 1 });
+        }
+
+        public override connect(): never {
+          const queriesAfterClose = this.queriesAfterClose;
+          const releaseFn = (err?: boolean | Error): void => {
+            this.releaseCalls += 1;
+            this.destroyArgs.push(err);
+            releaseBeforeDbClose = !dbClosed;
+          };
+          return Promise.resolve({
+            query: (sql: string) => {
+              if (dbClosed) {
+                queriesAfterClose.push(sql);
+              }
+              if (sql.includes('FROM schema_migrations')) {
+                resolveQueryStarted();
+                return new Promise(() => undefined);
+              }
+              return Promise.resolve({ rows: [], rowCount: 0 });
+            },
+            release: releaseFn,
+          }) as never;
+        }
+      }
+
+      const stalledPool = new StalledQueryPool();
+      const handle = await startServer({
+        envSource: {
+          NODE_ENV: 'test',
+          HOST: '127.0.0.1',
+          PORT: '5000',
+          CORS_ORIGIN: 'http://localhost:5173',
+          DATABASE_URL: 'postgresql://u:p@localhost:5432/ransora_devtrace_l3',
+          TEST_DATABASE_URL: 'postgresql://u:p@localhost:5432/ransora_devtrace_l3_test',
+          JWT_ACCESS_SECRET: UNIT_ACCESS_SECRET,
+          JWT_REFRESH_SECRET: UNIT_REFRESH_SECRET,
+        },
+        listenPort: 0,
+        startupDbProbeMaxAttempts: 3,
+        startupDbProbeRetryDelayMs: 5_000,
+        checkDbHealth: (probeOptions) => {
+          probeCalls += 1;
+          return checkDatabaseHealth(stalledPool, {
+            timeoutMs: 10_000,
+            ...probeOptions,
+          });
+        },
+        closeDatabase: () => {
+          dbClosed = true;
+          dbCloseCalls += 1;
+          return Promise.resolve();
+        },
+        logger: createAppLogger({ level: 'silent' }),
+        registerSignalHandlers: false,
+      });
+
+      // Wait until the startup DB check has checked out a PoolClient and is actively stalled
+      await queryStartedPromise;
+      const stopStartedAt = Date.now();
+      await Promise.all([handle.shutdown('SIGTERM'), handle.shutdown('SIGTERM')]);
+      const stopDurationMs = Date.now() - stopStartedAt;
+
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 40);
+      });
+
+      assert.ok(
+        stopDurationMs < 1_000,
+        `Expected bounded shutdown, got ${stopDurationMs}ms`,
+      );
+      assert.equal(probeCalls, 1);
+      assert.equal(stalledPool.releaseCalls, 1);
+      assert.deepEqual(stalledPool.destroyArgs, [true]);
+      assert.equal(releaseBeforeDbClose, true);
+      assert.equal(dbCloseCalls, 1);
+      assert.deepEqual(stalledPool.queriesAfterClose, []);
+      assert.equal(handle.server.listening, false);
+
+      // Non-abortable custom probe cannot stall shutdown beyond startupDbProbeShutdownGraceMs
+      const sink = createMemoryLogSink();
+      let graceProbeAttempts = 0;
+      let graceDbCloseCalls = 0;
+      const nonAbortableHandle = await startServer({
+        envSource: {
+          NODE_ENV: 'test',
+          HOST: '127.0.0.1',
+          PORT: '5000',
+          DATABASE_URL: 'postgresql://u:p@localhost:5432/ransora_devtrace_l3',
+          TEST_DATABASE_URL: 'postgresql://u:p@localhost:5432/ransora_devtrace_l3_test',
+          JWT_ACCESS_SECRET: UNIT_ACCESS_SECRET,
+          JWT_REFRESH_SECRET: UNIT_REFRESH_SECRET,
+        },
+        listenPort: 0,
+        startupDbProbeMaxAttempts: 2,
+        startupDbProbeShutdownGraceMs: 60,
+        checkDbHealth: () => {
+          graceProbeAttempts += 1;
+          return new Promise(() => undefined);
+        },
+        closeDatabase: () => {
+          graceDbCloseCalls += 1;
+          return Promise.resolve();
+        },
+        logger: createAppLogger({ level: 'warn', stream: sink.stream }),
+        registerSignalHandlers: false,
+      });
+
+      const graceStartedAt = Date.now();
+      await nonAbortableHandle.shutdown('SIGTERM');
+      assert.ok(Date.now() - graceStartedAt < 1_000);
+      assert.equal(graceProbeAttempts, 1);
+      assert.equal(graceDbCloseCalls, 1);
+      assert.ok(
+        sink
+          .getRawOutput()
+          .includes(
+            'Startup database warmup probe did not settle within shutdown grace window',
+          ),
+      );
+      assert.deepEqual(unhandledRejections, []);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
+  });
+
+  void it('caps tracked keys safely in BoundedMemoryRateLimitStore and integrates cleanly with express-rate-limit', async () => {
+    const store = new BoundedMemoryRateLimitStore({
+      prefix: 'unit:',
+      maxEntries: 2,
+      windowMs: 40,
+    });
+
+    const first = store.increment('198.51.100.1');
+    assert.equal(first.totalHits, 1);
+    assert.ok(first.resetTime instanceof Date);
+    assert.equal(store.increment('198.51.100.1').totalHits, 2);
+    assert.equal(store.get('198.51.100.1')?.totalHits, 2);
+
+    store.decrement('198.51.100.1');
+    assert.equal(store.get('198.51.100.1')?.totalHits, 1);
+
+    // Wait for first key's window to expire, then ensure capacity check prunes expired entries before evicting active keys
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 60);
+    });
+    store.increment('198.51.100.2');
+    store.increment('198.51.100.3');
+    assert.equal(store.size, 2);
+    assert.equal(store.get('198.51.100.1'), undefined);
+
+    // When all keys are active, inserting a 3rd key evicts the oldest/LRU entry (198.51.100.3 after refreshing .2)
+    store.increment('198.51.100.2');
+    store.increment('198.51.100.4');
+    assert.equal(store.size, 2);
+    assert.equal(store.get('198.51.100.3'), undefined);
+    assert.equal(store.get('198.51.100.2')?.totalHits, 2);
+    assert.equal(store.get('198.51.100.4')?.totalHits, 1);
+
+    store.resetKey('198.51.100.2');
+    assert.equal(store.size, 1);
+    store.resetAll();
+    assert.equal(store.size, 0);
+    store.shutdown();
+
+    // Express middleware smoke verification with tight limit and maxEntries
+    const { apiRateLimiter } = createRateLimiters({
+      trustProxy: false,
+      api: { windowMs: 10_000, limit: 2, maxEntries: 5 },
+    });
+    const rateApp = express();
+    rateApp.use('/api', apiRateLimiter);
+    rateApp.get('/api/ping', (_req, res) => {
+      res.status(200).json({ ok: true });
+    });
+
+    const server = http.createServer(rateApp);
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    try {
+      const addr = server.address();
+      assert.ok(addr && typeof addr !== 'string');
+      const r1 = await fetch(`http://127.0.0.1:${addr.port}/api/ping`);
+      const r2 = await fetch(`http://127.0.0.1:${addr.port}/api/ping`);
+      const r3 = await fetch(`http://127.0.0.1:${addr.port}/api/ping`);
+      assert.equal(r1.status, 200);
+      assert.equal(r2.status, 200);
+      assert.equal(r3.status, 429);
+      const errBody = (await r3.json()) as ApiErrorResponse;
+      assert.equal(errBody.error.code, 'RATE_LIMITED');
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
   });
 });

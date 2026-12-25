@@ -31,6 +31,7 @@ export interface SafeDatabaseTarget {
 }
 
 export const MAX_ACCESS_TOKEN_TTL_SECONDS = 86_400;
+export const MAX_TRUST_PROXY_HOPS = 5;
 
 export interface JwtEnvConfig {
   readonly accessSecret: string | undefined;
@@ -55,6 +56,7 @@ export interface ServerEnvConfig {
   readonly corsOrigins: readonly string[];
   readonly serveClient: boolean;
   readonly trustProxy: boolean;
+  readonly trustProxyHops: number;
   readonly databaseUrl: string;
   readonly testDatabaseUrl: string | undefined;
   readonly devDbTarget: SafeDatabaseTarget;
@@ -113,13 +115,25 @@ export function resolveWorkspaceRoot(): string {
   return process.cwd();
 }
 
-export function loadWorkspaceEnvFile(): string {
-  const rootEnvPath = path.join(resolveWorkspaceRoot(), '.env');
-  if (!dotenvLoaded && existsSync(rootEnvPath)) {
-    dotenv.config({ path: rootEnvPath, quiet: true });
-    dotenvLoaded = true;
+export function loadWorkspaceEnvFile(
+  envFilePath?: string,
+  targetEnv: NodeJS.ProcessEnv = process.env,
+): string {
+  const resolvedPath = envFilePath ?? path.join(resolveWorkspaceRoot(), '.env');
+  if (targetEnv.NODE_ENV?.trim().toLowerCase() === 'production') {
+    return resolvedPath;
   }
-  return rootEnvPath;
+
+  const shouldLoad =
+    envFilePath !== undefined || (!dotenvLoaded && targetEnv === process.env);
+
+  if (shouldLoad && existsSync(resolvedPath)) {
+    dotenv.config({ path: resolvedPath, quiet: true, processEnv: targetEnv });
+    if (envFilePath === undefined && targetEnv === process.env) {
+      dotenvLoaded = true;
+    }
+  }
+  return resolvedPath;
 }
 
 function normalizeHostForComparison(hostname: string): string {
@@ -339,6 +353,19 @@ function parseBooleanFlag(
   throw new EnvConfigurationError(`${varName} must be a boolean (true or false).`);
 }
 
+function parseTrustProxyHops(rawValue: string | undefined): number {
+  if (!rawValue || rawValue.trim() === '') {
+    return 1;
+  }
+  const parsed = Number(rawValue.trim());
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_TRUST_PROXY_HOPS) {
+    throw new EnvConfigurationError(
+      `TRUST_PROXY_HOPS must be an integer between 1 and ${MAX_TRUST_PROXY_HOPS}.`,
+    );
+  }
+  return parsed;
+}
+
 function parseCorsOrigins(rawOrigins: string | undefined): string[] {
   if (!rawOrigins || rawOrigins.trim() === '') {
     return [];
@@ -518,18 +545,23 @@ export interface LoadServerEnvOptions {
    * browser clients silently. Isolated DB-only operator CLIs may opt out.
    */
   readonly requireCorsOrigins?: boolean;
+  readonly dotenvFilePath?: string;
 }
 
 /**
  * Loads and validates Level 3 server environment configuration from process.env
- * (populated from root .env when present).
+ * (populated from root .env only outside `NODE_ENV=production`).
  */
 export function loadServerEnv(
   envSource: NodeJS.ProcessEnv = process.env,
   options: LoadServerEnvOptions = {},
 ): ServerEnvConfig {
-  if (envSource === process.env) {
-    loadWorkspaceEnvFile();
+  const rawInitialNodeEnv = envSource.NODE_ENV?.trim().toLowerCase();
+  if (
+    rawInitialNodeEnv !== 'production' &&
+    (envSource === process.env || options.dotenvFilePath !== undefined)
+  ) {
+    loadWorkspaceEnvFile(options.dotenvFilePath, envSource);
   }
 
   const nodeEnv = parseNodeEnv(envSource.NODE_ENV);
@@ -542,6 +574,8 @@ export function loadServerEnv(
     nodeEnv === 'production',
   );
   const trustProxy = parseBooleanFlag(envSource.TRUST_PROXY, 'TRUST_PROXY', false);
+  const configuredTrustProxyHops = parseTrustProxyHops(envSource.TRUST_PROXY_HOPS);
+  const trustProxyHops = trustProxy ? configuredTrustProxyHops : 0;
 
   const rawDatabaseUrl = envSource.DATABASE_URL;
   const devDbTarget = parseSafeDbTarget(rawDatabaseUrl, 'DATABASE_URL');
@@ -563,6 +597,12 @@ export function loadServerEnv(
   }
 
   const rawTestDatabaseUrl = envSource.TEST_DATABASE_URL?.trim();
+  if (nodeEnv === 'production' && rawTestDatabaseUrl && rawTestDatabaseUrl.length > 0) {
+    throw new DatabaseSafetyError(
+      'TEST_DATABASE_URL must never be set when NODE_ENV=production.',
+    );
+  }
+
   const mustHaveTestDb = nodeEnv === 'test' || options.requireTestDatabase === true;
 
   let testDatabaseUrl: string | undefined;
@@ -579,16 +619,21 @@ export function loadServerEnv(
   }
 
   const requireAuthSecrets = options.requireAuthSecrets ?? nodeEnv === 'production';
-  const accessSecret = validateJwtSecret(
-    envSource.JWT_ACCESS_SECRET,
-    'JWT_ACCESS_SECRET',
-    requireAuthSecrets,
-  );
-  const refreshSecret = validateJwtSecret(
-    envSource.JWT_REFRESH_SECRET,
-    'JWT_REFRESH_SECRET',
-    requireAuthSecrets,
-  );
+  const skipAuthSecretValidation = options.requireAuthSecrets === false;
+  const accessSecret = skipAuthSecretValidation
+    ? undefined
+    : validateJwtSecret(
+        envSource.JWT_ACCESS_SECRET,
+        'JWT_ACCESS_SECRET',
+        requireAuthSecrets,
+      );
+  const refreshSecret = skipAuthSecretValidation
+    ? undefined
+    : validateJwtSecret(
+        envSource.JWT_REFRESH_SECRET,
+        'JWT_REFRESH_SECRET',
+        requireAuthSecrets,
+      );
 
   if (accessSecret && refreshSecret && accessSecret === refreshSecret) {
     throw new EnvConfigurationError(
@@ -613,6 +658,7 @@ export function loadServerEnv(
     corsOrigins,
     serveClient,
     trustProxy,
+    trustProxyHops,
     databaseUrl,
     testDatabaseUrl,
     devDbTarget,

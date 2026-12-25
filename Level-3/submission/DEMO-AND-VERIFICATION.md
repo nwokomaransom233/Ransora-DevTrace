@@ -5,7 +5,7 @@
 - **Organisation:** Codveda Technologies — Full-Stack Development Internship
 - **Purpose:** End-to-end evaluator walkthrough checklist, verification commands, expected outputs, and media capture log for Task 1 (Full-Stack Application) and Task 2 (Socket.IO Real-Time Communication). _(Task 3 — GraphQL is excluded.)_
 
-> **Verification Transparency Note:** Local code quality gates, PostgreSQL schema/migration checks, **92** Node automated tests, **14** Vitest frontend tests (**106** combined passing tests), and compiled production Express static-serving and CLI checks have executed and passed in this workspace. Local Docker container builds/runs, hosted GitHub Actions workflow runs, remote Git pushes, and live screenshot/video captures remain **pending** (explicitly marked below—no unverified screenshots, URLs, or runs are claimed).
+> **Verification Transparency Note:** Local formatting, Prisma schema validation, linting, strict TypeScript typechecking, workspace builds, **69** non-DB Node unit tests (`16` suites), and **14** Vitest frontend tests (`5` files) (**83** locally executed tests out of **113** total test inventory) executed and passed in `C:/Users/USER/Downloads/Ransora-DevTrace/Level-3` after Phase 7.5N hardening. The central GitHub repository `https://github.com/nwokomaransom233/Ransora-DevTrace` is published on baseline commit `7891ef1` (which passed hosted CI `106` tests + `docker-build`), while the **30** live-PostgreSQL integration tests (`7` suites) and updated hosted CI/Docker verification for the uncommitted Phase 7.5A–7.5N changes remain **pending** local `.env` configuration or commit/push, alongside live cloud deployment and screenshot/video captures.
 
 ---
 
@@ -162,15 +162,16 @@ npm run db:verify         # Verifies 7 tables, 6 migrations, 44 constraints, 2 t
 
 All commands below have been executed sequentially in this workspace after the latest source edits with exit code `0`:
 
-| Command                   | Verified Local Result                                                                                                                                        |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `npm run format:check`    | **PASSED** (`All matched files use Prettier code style!`)                                                                                                    |
-| `npm run prisma:validate` | **PASSED**                                                                                                                                                   |
-| `npm run lint`            | **PASSED** (`eslint .`, `0` errors, `0` warnings)                                                                                                            |
-| `npm run typecheck`       | **PASSED** (`shared`, `server`, `client`, `tests`)                                                                                                           |
-| `npm run build`           | **PASSED** (`shared/dist`, `server/dist`, `client/dist`)                                                                                                     |
-| `npm test`                | **PASSED** (`92` Node shared/server/DB tests across `23` suites + `14` Vitest client tests across `5` files; `106` combined passed, `0` failed, `0` skipped) |
-| `npm run db:verify`       | **PASSED** (`ransora_devtrace_l3`)                                                                                                                           |
+| Command                                               | Verified Local Result                                                                                                                                                     |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npx prettier --check --end-of-line auto .`           | **PASSED** (`All matched files use Prettier code style!`)                                                                                                                 |
+| `npm run prisma:validate`                             | **PASSED**                                                                                                                                                                |
+| `npm run lint`                                        | **PASSED** (`eslint .`, `0` errors, `0` warnings)                                                                                                                         |
+| `npm run typecheck`                                   | **PASSED** (`shared`, `server`, `client`, `tests`)                                                                                                                        |
+| `npm run build`                                       | **PASSED** (`shared/dist`, `server/dist`, `client/dist`)                                                                                                                  |
+| Node Non-DB Unit Tests (`16` suites)                  | **PASSED** (`69` tests across `16` shared/server non-DB suites; `0` failed, `0` skipped)                                                                                  |
+| Vitest Client Tests (`5` files)                       | **PASSED** (`14` tests across `5` files; `0` failed, `0` skipped)                                                                                                         |
+| Live PostgreSQL Integration (`7` suites / `30` tests) | **PENDING LOCAL `.env` / UPDATED HOSTED CI** (requires configured `.env` targeting `ransora_devtrace_l3` & `ransora_devtrace_l3_test`, or committed/pushed hosted CI run) |
 
 ### 14. Docker Verification Steps — `[Pending Local Execution — Docker Desktop Daemon Unavailable]`
 
@@ -184,13 +185,13 @@ Once Docker Desktop is running, execute and check off:
 - [ ] Container migration test (`node server/dist/db/migrate.js`) connects cleanly to external PostgreSQL 17.
 - [ ] Running container (`docker run -p 5000:5000 --env-file ... ransora-devtrace-l3:local`) reports healthy via `/api/health/ready` (`HEALTHCHECK`), serves `/`, `/login`, `/api/*`, and `/socket.io/*`, and shuts down cleanly on `docker stop` (`SIGTERM`).
 
-### 15. GitHub Actions Verification Steps — `[Pending Remote Repository & Hosted Workflow Run]`
+### 15. GitHub Actions Verification Steps — `[Baseline Passed on 7891ef1; Updated Phase 7.5N Run Pending Commit/Push]`
 
-> **Current Status:** [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) is configured in the repository, **but no Git remote or hosted GitHub Actions workflow execution exists yet**.
+> **Current Status:** Central workflow [`.github/workflows/level-3-ci.yml`](../../.github/workflows/level-3-ci.yml) on `https://github.com/nwokomaransom233/Ransora-DevTrace` passed hosted execution on baseline commit `7891ef1` (`verify` `106` tests against `postgres:17-alpine` + `docker-build`), **while hosted CI verification of the uncommitted Phase 7.5A–7.5N changes (covering 99 Node + 14 Vitest = 113 tests) remains pending until committed and pushed**.
 
-Once a remote repository is explicitly authorized and pushed on branch `main`:
+Once uncommitted Phase 7.5A–7.5N changes are authorized, committed, and pushed to `main`:
 
-- [ ] Verify the **`verify`** job (`ubuntu-latest`, Node `22`, `postgres:17-alpine` service) completes cleanly across `npm ci`, `format:check`, `prisma:validate`, `lint`, `typecheck`, `build`, `db:create`, `db:migrate`, `db:migrate:test`, `db:verify`, and `npm test`.
+- [ ] Verify the **`verify`** job (`ubuntu-latest`, Node `22`, `postgres:17-alpine` service) completes cleanly across `npm ci`, `format:check`, `prisma:validate`, `lint`, `typecheck`, `build`, `db:create`, `db:migrate`, `db:migrate:test`, `db:verify`, and `npm test` (`113` combined tests).
 - [ ] Verify the **`docker-build`** job builds `ransora-devtrace-l3:ci` cleanly without push/deploy, asserts `.Config.User == "node"`, and verifies absence of source maps and dev files.
 
 ---

@@ -46,6 +46,7 @@ export interface CreateSocketServerOptions {
   readonly userRepository: Pick<UserRepository, 'findById'>;
   readonly logger: AppLogger;
   readonly trustProxy?: boolean;
+  readonly trustProxyHops?: number;
   readonly pingIntervalMs?: number;
   readonly pingTimeoutMs?: number;
   readonly connectTimeoutMs?: number;
@@ -86,6 +87,7 @@ export function createSocketServer(
   const { logger, accessTokenService, userRepository } = options;
   const allowedOriginSet = buildAllowedOriginSet(options.allowedOrigins);
   const trustProxy = options.trustProxy ?? false;
+  const trustProxyHops = options.trustProxyHops;
   const revalidationIntervalMs =
     options.revalidationIntervalMs ?? DEFAULT_SOCKET_REVALIDATION_INTERVAL_MS;
 
@@ -93,6 +95,7 @@ export function createSocketServer(
     windowMs: options.rateLimits?.handshakeWindowMs,
     maxAttempts: options.rateLimits?.handshakeMaxAttempts,
     trustProxy,
+    trustProxyHops,
   });
 
   const socketsByUser = new Map<number, Set<AuthenticatedRealtimeSocket>>();

@@ -29,6 +29,7 @@ import {
 import {
   createHandshakeRateLimiter,
   createSocketEventRateLimiter,
+  extractHandshakeClientIp,
 } from '../../server/src/realtime/socketRateLimiter.ts';
 import {
   createSocketServer,
@@ -233,6 +234,89 @@ void describe('Phase 4 Mocked Unit Tests — Socket.IO Origin Guard, Room Isolat
     nowMs = 2_100;
     assert.equal(handshakeLimiter.consume(fakeReq).allowed, true);
 
+    // Trusted proxy IP extraction aligns with `trust proxy: 1` (rightmost proxy hop)
+    const spoofedForwardedReq = {
+      headers: {
+        'x-forwarded-for': '198.51.100.1, 198.51.100.2, 203.0.113.50',
+      },
+      socket: { remoteAddress: '::ffff:10.0.0.5' },
+    } as unknown as http.IncomingMessage;
+    assert.equal(extractHandshakeClientIp(spoofedForwardedReq, false), '10.0.0.5');
+    assert.equal(extractHandshakeClientIp(spoofedForwardedReq, true), '203.0.113.50');
+
+    const arrayForwardedReq = {
+      headers: {
+        'x-forwarded-for': ['198.51.100.9', '203.0.113.50'],
+      },
+      socket: { remoteAddress: '10.0.0.5' },
+    } as unknown as http.IncomingMessage;
+    assert.equal(extractHandshakeClientIp(arrayForwardedReq, true), '203.0.113.50');
+
+    const invalidForwardedReq = {
+      headers: {
+        'x-forwarded-for': '203.0.113.50, not-an-ip-address',
+      },
+      socket: { remoteAddress: '::ffff:10.0.0.8' },
+    } as unknown as http.IncomingMessage;
+    assert.equal(extractHandshakeClientIp(invalidForwardedReq, true), '10.0.0.8');
+
+    // Spoofing leftmost IP must not bypass proxy handshake rate limits
+    const proxyLimiter = createHandshakeRateLimiter({
+      windowMs: 60_000,
+      maxAttempts: 2,
+      trustProxy: true,
+      now: () => nowMs,
+    });
+    const reqWithFakeClientA = {
+      headers: { 'x-forwarded-for': '198.51.100.11, 203.0.113.77' },
+      socket: { remoteAddress: '10.0.0.5' },
+    } as unknown as http.IncomingMessage;
+    const reqWithFakeClientB = {
+      headers: { 'x-forwarded-for': '198.51.100.99, 203.0.113.77' },
+      socket: { remoteAddress: '10.0.0.5' },
+    } as unknown as http.IncomingMessage;
+    assert.equal(proxyLimiter.consume(reqWithFakeClientA).allowed, true);
+    assert.equal(proxyLimiter.consume(reqWithFakeClientB).allowed, true);
+    assert.equal(proxyLimiter.consume(reqWithFakeClientB).allowed, false);
+
+    // Configurable multi-hop extraction (TRUST_PROXY_HOPS=2) matches Express `trust proxy: 2`
+    const multiHopReq = {
+      headers: {
+        'x-forwarded-for': '198.51.100.1, 203.0.113.50, 172.71.0.10',
+      },
+      socket: { remoteAddress: '10.0.0.5' },
+    } as unknown as http.IncomingMessage;
+    assert.equal(extractHandshakeClientIp(multiHopReq, 2), '203.0.113.50');
+    assert.equal(
+      extractHandshakeClientIp(
+        {
+          headers: { 'x-forwarded-for': '203.0.113.50' },
+          socket: { remoteAddress: '10.0.0.5' },
+        } as unknown as http.IncomingMessage,
+        2,
+      ),
+      '203.0.113.50',
+    );
+    assert.equal(
+      extractHandshakeClientIp(
+        {
+          headers: { 'x-forwarded-for': '198.51.100.1, bad-ip, 172.71.0.10' },
+          socket: { remoteAddress: '::ffff:10.0.0.9' },
+        } as unknown as http.IncomingMessage,
+        2,
+      ),
+      '10.0.0.9',
+    );
+    const twoHopLimiter = createHandshakeRateLimiter({
+      windowMs: 60_000,
+      maxAttempts: 1,
+      trustProxy: true,
+      trustProxyHops: 2,
+      now: () => nowMs,
+    });
+    assert.equal(twoHopLimiter.consume(multiHopReq).allowed, true);
+    assert.equal(twoHopLimiter.consume(multiHopReq).allowed, false);
+
     const eventLimiter = createSocketEventRateLimiter({
       windowMs: 500,
       maxEvents: 1,
@@ -245,7 +329,7 @@ void describe('Phase 4 Mocked Unit Tests — Socket.IO Origin Guard, Room Isolat
   void it('disconnects socket immediately when short-lived access JWT expires and blocks subsequent private events', async () => {
     const shortAccessTokenService = createAccessTokenService({
       accessSecret: UNIT_ACCESS_SECRET,
-      expiresInSeconds: 1,
+      expiresInSeconds: 2,
     });
     const user = makeUser({ id: 9 });
 

@@ -22,6 +22,7 @@ import {
   seedBaselineDataWithClient,
   seedDevelopmentDatabase,
 } from '../../server/db/seeds/seedInitialData.ts';
+import { checkDatabaseHealth } from '../../server/src/config/db.ts';
 import {
   DatabaseSafetyError,
   LEVEL3_TEST_DATABASE_NAME,
@@ -75,19 +76,93 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
       '001_drop_users.sql',
     ]);
 
+    const unmigratedHealth = await checkDatabaseHealth(ctx.testPool);
+    assert.equal(unmigratedHealth.connected, true);
+    assert.equal(unmigratedHealth.schemaReady, false);
+    assert.equal(unmigratedHealth.errorCode, 'SCHEMA_NOT_READY');
+
+    // Apply only 001..005 (missing 006_add_super_admin_role.sql) -> readiness MUST remain false
+    const partialDir = await mkdtemp(path.join(os.tmpdir(), 'devtrace-l3-partial-005-'));
+    try {
+      const migrationsDir = getDefaultMigrationsDirectory();
+      for (const file of [
+        '001_create_users.sql',
+        '002_create_refresh_tokens.sql',
+        '003_create_projects_and_members.sql',
+        '004_create_tasks.sql',
+        '005_create_notifications.sql',
+      ]) {
+        await copyFile(path.join(migrationsDir, file), path.join(partialDir, file));
+      }
+
+      const partialRun = await runMigrations(ctx.testPool, partialDir, {
+        expectedDatabaseName: LEVEL3_TEST_DATABASE_NAME,
+      });
+      assert.equal(partialRun.applied.length, 5);
+
+      const partialHealth = await checkDatabaseHealth(ctx.testPool);
+      assert.equal(partialHealth.connected, true);
+      assert.equal(partialHealth.schemaReady, false);
+      assert.equal(partialHealth.errorCode, 'SCHEMA_NOT_READY');
+    } finally {
+      await rm(partialDir, { recursive: true, force: true });
+    }
+
     const firstRun = await runMigrations(ctx.testPool, getDefaultMigrationsDirectory(), {
       expectedDatabaseName: LEVEL3_TEST_DATABASE_NAME,
     });
     assert.equal(firstRun.databaseName, LEVEL3_TEST_DATABASE_NAME);
-    assert.deepEqual(firstRun.applied, [
+
+    const migratedHealth = await checkDatabaseHealth(ctx.testPool);
+    assert.equal(migratedHealth.connected, true);
+    assert.equal(migratedHealth.schemaReady, true);
+    assert.deepEqual(firstRun.applied, ['006_add_super_admin_role.sql']);
+    assert.deepEqual(firstRun.skipped, [
       '001_create_users.sql',
       '002_create_refresh_tokens.sql',
       '003_create_projects_and_members.sql',
       '004_create_tasks.sql',
       '005_create_notifications.sql',
-      '006_add_super_admin_role.sql',
     ]);
-    assert.deepEqual(firstRun.skipped, []);
+
+    // Missing migration tracking record (even when all 7 tables exist) -> SCHEMA_NOT_READY
+    const deletedRow = await ctx.testPool.query<{ filename: string; checksum: string }>(
+      "DELETE FROM schema_migrations WHERE filename = '006_add_super_admin_role.sql' RETURNING filename, checksum;",
+    );
+    assert.equal(deletedRow.rows.length, 1);
+    const missingRecordHealth = await checkDatabaseHealth(ctx.testPool);
+    assert.equal(missingRecordHealth.connected, true);
+    assert.equal(missingRecordHealth.schemaReady, false);
+    assert.equal(missingRecordHealth.errorCode, 'SCHEMA_NOT_READY');
+    await ctx.testPool.query(
+      'INSERT INTO schema_migrations (filename, checksum) VALUES ($1, $2);',
+      [deletedRow.rows[0]?.filename, deletedRow.rows[0]?.checksum],
+    );
+
+    // Missing required application table (even when 6 tracking rows exist) -> SCHEMA_NOT_READY
+    const client = await ctx.testPool.connect();
+    try {
+      await client.query('DROP TABLE notifications;');
+      const missingTableHealth = await checkDatabaseHealth(ctx.testPool);
+      assert.equal(missingTableHealth.connected, true);
+      assert.equal(missingTableHealth.schemaReady, false);
+      assert.equal(missingTableHealth.errorCode, 'SCHEMA_NOT_READY');
+    } finally {
+      client.release();
+    }
+    await runDownMigrationsForTest(
+      ctx.testPool,
+      { nodeEnv: 'test' },
+      getDefaultDownMigrationsDirectory(),
+      { dropMigrationTracking: true },
+    );
+    const restoredRun = await runMigrations(
+      ctx.testPool,
+      getDefaultMigrationsDirectory(),
+      { expectedDatabaseName: LEVEL3_TEST_DATABASE_NAME },
+    );
+    assert.equal(restoredRun.applied.length, 6);
+    assert.equal((await checkDatabaseHealth(ctx.testPool)).schemaReady, true);
 
     const trackingRows = await ctx.testPool.query<{ filename: string; checksum: string }>(
       'SELECT filename, checksum FROM schema_migrations ORDER BY filename ASC;',
@@ -101,7 +176,7 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
       expectedDatabaseName: LEVEL3_TEST_DATABASE_NAME,
     });
     assert.deepEqual(secondRun.applied, []);
-    assert.deepEqual(secondRun.skipped, firstRun.applied);
+    assert.deepEqual(secondRun.skipped, restoredRun.applied);
   });
 
   void it('aborts with MigrationIntegrityError when historical migration checksum mismatches or file is missing', async () => {
@@ -267,6 +342,7 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
       'postgres',
     ]) {
       const mockPool: MigrationPool = {
+        options: { host: 'mock-db.internal' },
         connect: () =>
           Promise.resolve({
             query: <R>() =>
@@ -348,12 +424,22 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
     );
 
     const makeMockMigrationPool = (liveDbName: string): MigrationPool => ({
+      options: { host: 'mock-db.internal' },
       connect: () =>
         Promise.resolve({
           query: <R>(sql: string) => {
             if (sql.includes('SELECT current_database()')) {
               return Promise.resolve({
                 rows: [{ current_db: liveDbName, ok: 1 } as unknown as R],
+                rowCount: 1,
+                command: 'SELECT',
+                oid: 0,
+                fields: [],
+              });
+            }
+            if (sql.includes('FROM pg_locks')) {
+              return Promise.resolve({
+                rows: [{ lock_held: true } as unknown as R],
                 rowCount: 1,
                 command: 'SELECT',
                 oid: 0,
@@ -432,6 +518,52 @@ void describe('Phase 2 DB Integration — Migrations, Checksums, Advisory Locks,
             },
           ),
         DatabaseSafetyError,
+      );
+
+      // Abort when session-level advisory lock fails to persist (transaction-pooling guard)
+      const transactionPooledMock: MigrationPool = {
+        options: { host: 'mock-db.internal' },
+        connect: () =>
+          Promise.resolve({
+            query: <R>(sql: string) => {
+              if (sql.includes('SELECT current_database()')) {
+                return Promise.resolve({
+                  rows: [{ current_db: 'ransora_managed_prod', ok: 1 } as unknown as R],
+                  rowCount: 1,
+                  command: 'SELECT',
+                  oid: 0,
+                  fields: [],
+                });
+              }
+              if (sql.includes('FROM pg_locks')) {
+                return Promise.resolve({
+                  rows: [{ lock_held: false } as unknown as R],
+                  rowCount: 1,
+                  command: 'SELECT',
+                  oid: 0,
+                  fields: [],
+                });
+              }
+              return Promise.resolve({
+                rows: [] as R[],
+                rowCount: 0,
+                command: 'SELECT',
+                oid: 0,
+                fields: [],
+              });
+            },
+            release: () => undefined,
+          }),
+      };
+      await assert.rejects(
+        () =>
+          runMigrations(transactionPooledMock, emptyMigrationsDir, {
+            nodeEnv: 'production',
+            expectedDatabaseName: 'ransora_managed_prod',
+          }),
+        (err: unknown) =>
+          err instanceof DatabaseSafetyError &&
+          err.message.includes('session-level PostgreSQL advisory lock did not persist'),
       );
     } finally {
       await rm(emptyMigrationsDir, { recursive: true, force: true });

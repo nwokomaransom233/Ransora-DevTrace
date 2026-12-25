@@ -3,7 +3,7 @@
 - **Project Name:** Ransora DevTrace — Level 3 (Advanced)
 - **Developer:** Nwokoma Ransom Chidubem
 - **Organisation:** Codveda Technologies — Full-Stack Development Internship
-- **Workspace:** `C:/Users/USER/Downloads/Ransora-DevTrace-Level-3`
+- **Workspace:** `C:/Users/USER/Downloads/Ransora-DevTrace/Level-3` (GitHub: `https://github.com/nwokomaransom233/Ransora-DevTrace`)
 - **Selected Codveda Level 3 Tasks:**
   1. **Task 1 — Build a Full-Stack Application:** Authentication & secure user management, PostgreSQL 17 persistence, React + Express end-to-end integration, backend-authoritative RBAC and access control, performance optimization (compression, bundled code splitting, immutable static assets, GIN full-text indexing), and production readiness.
   2. **Task 2 — WebSockets for Real-Time Communication:** Authenticated Socket.IO communication sharing the Express HTTP server, user-specific private rooms, live post-commit notification delivery, efficient lifecycle/rate-limiting management, and immediate socket invalidation on expiry or deactivation.
@@ -23,21 +23,21 @@ Single-user or unauthenticated task boards cannot safely support collaborative e
 2. Implement **defense-in-depth authentication and authorization** using Node.js `crypto.scrypt` password hashing, short-lived in-memory access JWTs, `HttpOnly` rotating refresh tokens with reuse-family revocation, and database-enforced invariants.
 3. Enforce **strict separation between global platform roles** (`super_admin`, `admin`, `member`) **and per-project collaboration roles** (`owner`, `editor`, `viewer`).
 4. Deliver **real-time user-specific notifications** over Socket.IO synchronized seamlessly with durable PostgreSQL persistence and HTTP notification inbox state.
-5. Prepare **production single-origin packaging (`Dockerfile`), PostgreSQL-backed CI (`.github/workflows/ci.yml`), and comprehensive operational documentation**.
+5. Prepare **production single-origin packaging (`Dockerfile`), PostgreSQL-backed CI (`../.github/workflows/level-3-ci.yml`), and comprehensive operational documentation**.
 
 ---
 
 ## 2. Technology Stack
 
-| Layer                      | Technologies Used                                                                                                                                                                                           |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Monorepo & Language**    | npm workspaces (`@ransora/shared`, `@ransora/server`, `@ransora/client`), TypeScript `5.8.2`, ESM across Node & browser, Node.js `>= 22.0.0` (`v22.23.2` verified)                                          |
-| **Backend API & Security** | Express `5.1.0`, Helmet `9.0.0`, CORS `2.8.6`, Compression `1.8.1`, Cookie-Parser `1.4.7`, `express-rate-limit` `8.2.1`, `jsonwebtoken` `9.0.3`, Node `crypto.scrypt`, Pino `10.4.0` + `pino-http` `11.0.0` |
-| **Real-Time Layer**        | Socket.IO `4.8.4` (`socket.io` + `socket.io-client`) over shared Node `http.Server` (`/socket.io`)                                                                                                          |
-| **Database & Persistence** | External PostgreSQL `17` (`17.12` verified), authoritative SQL migrations (`001`..`006`), Prisma `7.10.1` + `@prisma/adapter-pg` `7.10.1` + `pg` `8.23.1`                                                   |
-| **Frontend Application**   | React `19.1.0`, React Router `7.18.7`, Vite `6.3.5` (built with Vite `6.4.6`), `React.lazy` code-split views, semantic navy/workspace CSS design system                                                     |
-| **Quality & Testing**      | ESLint `9.39.4`, Prettier `3.8.1`, TypeScript `--noEmit`, Node native test runner (`node --test`), Vitest `3.1.3` (`v3.2.7`), React Testing Library `16.3.0`, jsdom `26.1.0`                                |
-| **Container & CI Config**  | Multi-stage `node:22-alpine` [`Dockerfile`](../Dockerfile), [`.dockerignore`](../.dockerignore), GitHub Actions [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (`postgres:17-alpine`)            |
+| Layer                      | Technologies Used                                                                                                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Monorepo & Language**    | npm workspaces (`@ransora/shared`, `@ransora/server`, `@ransora/client`), TypeScript `5.8.2`, ESM across Node & browser, Node.js `>= 22.0.0` (`v22.23.2` verified)                                                             |
+| **Backend API & Security** | Express `5.1.0`, Helmet `9.0.0`, CORS `2.8.6`, Compression `1.8.1`, Cookie-Parser `1.4.7`, `express-rate-limit` `8.2.1`, `jsonwebtoken` `9.0.3`, Node `crypto.scrypt`, Pino `10.4.0` + `pino-http` `11.0.0`                    |
+| **Real-Time Layer**        | Socket.IO `4.8.4` (`socket.io` + `socket.io-client`) over shared Node `http.Server` (`/socket.io`)                                                                                                                             |
+| **Database & Persistence** | External PostgreSQL `17` (`17.12` verified), authoritative SQL migrations (`001`..`006`), Prisma `7.10.1` + `@prisma/adapter-pg` `7.10.1` + `pg` `8.23.1`                                                                      |
+| **Frontend Application**   | React `19.1.0`, React Router `7.18.7`, Vite `6.3.5` (built with Vite `6.4.6`), `React.lazy` code-split views, semantic navy/workspace CSS design system                                                                        |
+| **Quality & Testing**      | ESLint `9.39.4`, Prettier `3.8.1`, TypeScript `--noEmit`, Node native test runner (`node --test`), Vitest `3.1.3` (`v3.2.7`), React Testing Library `16.3.0`, jsdom `26.1.0`                                                   |
+| **Container & CI Config**  | Multi-stage `node:22-alpine` [`Dockerfile`](../Dockerfile), [`.dockerignore`](../.dockerignore), central GitHub Actions CI [`.github/workflows/level-3-ci.yml`](../../.github/workflows/level-3-ci.yml) (`postgres:17-alpine`) |
 
 ---
 
@@ -102,25 +102,25 @@ SQL migration files [`server/db/migrations/001_create_users.sql`](../server/db/m
 
 ## 8. Testing & Verification Summary
 
-All local code, database, and automated test gates below were run sequentially after the latest source and CLI hardening edits and passed (**106** combined tests passing: **92** Node tests + **14** frontend tests):
+All local code-quality gates, build checks, **69** non-DB Node unit tests, and **14** frontend tests (**83** locally executed tests out of **113** total test inventory) executed after the latest Phase 7.5N hardening edits and passed; the **7** live-PostgreSQL integration suites (**30** tests) require a configured `.env` (`DATABASE_URL` / `TEST_DATABASE_URL`) or a new hosted GitHub Actions CI run on `postgres:17-alpine` (baseline central commit `7891ef1` previously passed hosted CI with `106` tests + `docker-build`):
 
-| Check / Command                        | Scope & Outcome                                                                                                                                                                                                                                              |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `npm run format:check`                 | **PASSED** — Prettier formatting verified cleanly across repository files.                                                                                                                                                                                   |
-| `npm run prisma:validate`              | **PASSED** — `server/prisma/schema.prisma` valid under Prisma 7.10.1 config.                                                                                                                                                                                 |
-| `npm run lint`                         | **PASSED** — ESLint passed with `0` errors and `0` warnings.                                                                                                                                                                                                 |
-| `npm run typecheck`                    | **PASSED** — Strict TypeScript check across `@ransora/shared`, `@ransora/server`, `@ransora/client`, `tests/tsconfig.json`, and `tests/client/tsconfig.json`.                                                                                                |
-| `npm run build`                        | **PASSED** — Compiled `shared/dist`, `server/dist` (incl. generated Prisma Client), and Vite `client/dist`.                                                                                                                                                  |
-| `npm test` (Backend & Shared)          | **PASSED** — **92 tests** across **23 suites** (`tests/shared/*.test.ts`, `tests/server/*.test.ts`), `92 passed`, `0 failed`, `0 skipped`.                                                                                                                   |
-| `npm test` (Frontend Vitest/RTL)       | **PASSED** — **14 tests** across **5 test files** (`tests/client/*.test.{ts,tsx}`), `14 passed`, `0 failed`, `0 skipped`. _(Note: an earlier cold run timed out once on lazy `RegisterPage` chunk load before passing `14/14` in the clean sequential run.)_ |
-| `npm run db:verify`                    | **PASSED** — Verified `ransora_devtrace_l3` (`7` tables, `6` applied migrations, `44` constraints, `2` triggers, `32` indexes).                                                                                                                              |
-| Compiled Production Bundle Smoke Check | **PASSED** — Booted compiled `server/dist/src/app.js` with `SERVE_CLIENT=true` serving `client/dist/index.html`: `200 text/html` on `/`, `/login`, `/projects/example-id`, `200` on `/api/health/live`, and `404 application/json` on `/api/unknown-route`.  |
+| Check / Command                             | Scope & Outcome                                                                                                                                                                                                                                                                     |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npx prettier --check --end-of-line auto .` | **PASSED** — Prettier formatting verified cleanly across repository files.                                                                                                                                                                                                          |
+| `npm run prisma:validate`                   | **PASSED** — `server/prisma/schema.prisma` valid under Prisma 7.10.1 config.                                                                                                                                                                                                        |
+| `npm run lint`                              | **PASSED** — ESLint passed with `0` errors and `0` warnings.                                                                                                                                                                                                                        |
+| `npm run typecheck`                         | **PASSED** — Strict TypeScript check across `@ransora/shared`, `@ransora/server`, `@ransora/client`, `tests/tsconfig.json`, and `tests/client/tsconfig.json`.                                                                                                                       |
+| `npm run build`                             | **PASSED** — Compiled `shared/dist`, `server/dist` (incl. generated Prisma Client), and Vite `client/dist`.                                                                                                                                                                         |
+| Node Non-DB Unit Suites (`16` suites)       | **PASSED** — **69 tests** across **16** suites (`tests/shared/*.test.ts`, non-DB `tests/server/*.test.ts`), `69 passed`, `0 failed`, `0 skipped`.                                                                                                                                   |
+| Frontend Vitest/RTL Suite (`5` files)       | **PASSED** — **14 tests** across **5** files (`tests/client/*.test.{ts,tsx}`), `14 passed`, `0 failed`, `0 skipped`.                                                                                                                                                                |
+| Live PostgreSQL Integration (`7` suites)    | **PENDING LOCAL `.env` / UPDATED HOSTED CI** — **30 tests** across **7** PostgreSQL suites were blocked in the fresh monorepo checkout (no untracked `.env` / `DATABASE_URL`); scheduled in hosted CI [`.github/workflows/level-3-ci.yml`](../../.github/workflows/level-3-ci.yml). |
+| Baseline Hosted GitHub Actions (`7891ef1`)  | **PASSED ON BASELINE** — Previous baseline commit passed hosted CI `verify` (`106` tests against `postgres:17-alpine`) and `docker-build`; uncommitted Phase 7.5A–7.5N changes are pending commit/push.                                                                             |
 
 ### Transparent Unverified Items & Limitations
 
-1. **Local Docker Build & Container Execution Not Verified:** [`Dockerfile`](../Dockerfile) and [`.dockerignore`](../.dockerignore) are authored, **but `docker build` and `docker run` have not yet been executed locally** because Docker Desktop's Linux Engine daemon was unavailable on this Windows host.
-2. **Hosted GitHub Actions Execution Not Confirmed:** [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) is configured, **but no remote GitHub repository or hosted workflow run exists yet** to confirm remote CI execution.
-3. **No Remote Repository or Live Cloud Deployment:** No Git remote, push, or hosted deployment has been created.
+1. **Uncommitted Phase 7.5A–7.5N Live DB & Hosted CI Run Pending:** The **30** live-PostgreSQL integration tests and hosted `docker-build` for the uncommitted Phase 7.5A–7.5N changes remain pending until `.env` is configured locally or the changes are committed and pushed to GitHub (`https://github.com/nwokomaransom233/Ransora-DevTrace`).
+2. **Local Docker Build & Container Execution Unavailable:** [`Dockerfile`](../Dockerfile) and [`.dockerignore`](../.dockerignore) passed baseline hosted `docker-build` (`7891ef1`), **but local `docker build` / `docker run` remain unexecuted on this Windows host** because the Docker Desktop Linux Engine daemon was unavailable.
+3. **Live Render Free + Neon Free Cloud Deployment Pending:** Neither live Render Free nor Neon Free PostgreSQL 17 has been provisioned or tested end-to-end yet.
 
 ---
 

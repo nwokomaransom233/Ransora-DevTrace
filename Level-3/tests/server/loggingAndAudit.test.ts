@@ -137,6 +137,116 @@ void describe('P3.3 Logging — Pino Redaction, Correlation IDs & Structured Adm
     }
   });
 
+  void it('logs req.ip consistently with Express trust proxy settings without trusting spoofed headers', async () => {
+    const directSink = createMemoryLogSink();
+    const directApp = express();
+    directApp.set('trust proxy', false);
+    directApp.use(
+      createRequestLoggerMiddleware(
+        createAppLogger({ level: 'info', stream: directSink.stream }),
+      ),
+    );
+    directApp.get('/ip', (req, res) => {
+      res.status(200).json({ ip: req.ip });
+    });
+
+    const directServer = http.createServer(directApp);
+    await new Promise<void>((resolve) => {
+      directServer.listen(0, '127.0.0.1', resolve);
+    });
+    const directAddr = directServer.address();
+    assert.ok(directAddr && typeof directAddr !== 'string');
+    try {
+      const directRes = await fetch(`http://127.0.0.1:${directAddr.port}/ip`, {
+        headers: { 'X-Forwarded-For': '198.51.100.1, 203.0.113.50' },
+      });
+      assert.equal(directRes.status, 200);
+      const directBody = (await directRes.json()) as { ip?: string };
+      assert.equal(directBody.ip, '127.0.0.1');
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 25);
+      });
+      const directLog = directSink.getLines()[0] as { req?: { remoteAddress?: string } };
+      assert.equal(directLog?.req?.remoteAddress, '127.0.0.1');
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        directServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+
+    const proxySink = createMemoryLogSink();
+    const proxyApp = express();
+    proxyApp.set('trust proxy', 1);
+    proxyApp.use(
+      createRequestLoggerMiddleware(
+        createAppLogger({ level: 'info', stream: proxySink.stream }),
+      ),
+    );
+    proxyApp.get('/ip', (req, res) => {
+      res.status(200).json({ ip: req.ip });
+    });
+
+    const proxyServer = http.createServer(proxyApp);
+    await new Promise<void>((resolve) => {
+      proxyServer.listen(0, '127.0.0.1', resolve);
+    });
+    const proxyAddr = proxyServer.address();
+    assert.ok(proxyAddr && typeof proxyAddr !== 'string');
+    try {
+      const proxyRes = await fetch(`http://127.0.0.1:${proxyAddr.port}/ip`, {
+        headers: { 'X-Forwarded-For': '198.51.100.1, 203.0.113.50' },
+      });
+      assert.equal(proxyRes.status, 200);
+      const proxyBody = (await proxyRes.json()) as { ip?: string };
+      assert.equal(proxyBody.ip, '203.0.113.50');
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 25);
+      });
+      const proxyLog = proxySink.getLines()[0] as { req?: { remoteAddress?: string } };
+      assert.equal(proxyLog?.req?.remoteAddress, '203.0.113.50');
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        proxyServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+
+    const twoHopSink = createMemoryLogSink();
+    const twoHopApp = express();
+    twoHopApp.set('trust proxy', 2);
+    twoHopApp.use(
+      createRequestLoggerMiddleware(
+        createAppLogger({ level: 'info', stream: twoHopSink.stream }),
+      ),
+    );
+    twoHopApp.get('/ip', (req, res) => {
+      res.status(200).json({ ip: req.ip });
+    });
+
+    const twoHopServer = http.createServer(twoHopApp);
+    await new Promise<void>((resolve) => {
+      twoHopServer.listen(0, '127.0.0.1', resolve);
+    });
+    const twoHopAddr = twoHopServer.address();
+    assert.ok(twoHopAddr && typeof twoHopAddr !== 'string');
+    try {
+      const twoHopRes = await fetch(`http://127.0.0.1:${twoHopAddr.port}/ip`, {
+        headers: { 'X-Forwarded-For': '198.51.100.1, 203.0.113.50, 172.71.0.10' },
+      });
+      assert.equal(twoHopRes.status, 200);
+      const twoHopBody = (await twoHopRes.json()) as { ip?: string };
+      assert.equal(twoHopBody.ip, '203.0.113.50');
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 25);
+      });
+      const twoHopLog = twoHopSink.getLines()[0] as { req?: { remoteAddress?: string } };
+      assert.equal(twoHopLog?.req?.remoteAddress, '203.0.113.50');
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        twoHopServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+  });
+
   void it('emits structured DATABASE.md §9.3 admin audit records while scrubbing any sensitive fields', () => {
     const sink = createMemoryLogSink();
     const logger = createAppLogger({ level: 'info', stream: sink.stream });
