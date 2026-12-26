@@ -122,19 +122,54 @@ jobs:
       - name: Build production container image (no push)
         run: docker build --file Level-3/Dockerfile --tag ransora-devtrace-l3:ci Level-3
 
-      - name: Verify non-root runtime user and absence of dev artifacts or source maps
+      - name: Verify non-root runtime user, minimized dependencies, and ESM runtime loading
         run: |
           set -euo pipefail
           runtime_user="$(docker image inspect ransora-devtrace-l3:ci --format '{{.Config.User}}')"
           test "$runtime_user" = "node"
           docker run --rm --entrypoint sh ransora-devtrace-l3:ci -c '
+            set -eu
             test "$(id -u)" != "0"
+            test -f tsconfig.base.json
             test -f server/dist/src/server.js
+            test -f server/dist/db/migrate.js
+            test -f server/dist/src/generated/prisma/client.js
             test -f client/dist/index.html
             test -d server/db/migrations
             test ! -e server/src
             test ! -e tests
             test ! -e docs
             test ! -e .env
+            test ! -e node_modules/prisma
+            test ! -e node_modules/@prisma/config
+            test ! -e node_modules/effect
+            test ! -e node_modules/mysql2
+            test ! -e node_modules/react
+            test ! -e node_modules/socket.io-client
+            test ! -e node_modules/typescript
             test -z "$(find shared/dist server/dist client/dist -name "*.map")"
+            (cd /app/server && node --input-type=module -e "
+              import { readFileSync } from \"node:fs\";
+              const expected = {
+                \"/app/node_modules/compression/package.json\": \"1.8.2\",
+                \"/app/node_modules/express-rate-limit/package.json\": \"8.7.6\",
+                \"/app/node_modules/ip-address/package.json\": \"10.7.8\",
+              };
+              for (const [p, v] of Object.entries(expected)) {
+                const actual = JSON.parse(readFileSync(p, \"utf8\")).version;
+                if (actual !== v) throw new Error(p + \" expected \" + v + \", got \" + actual);
+              }
+              for (const spec of [
+                \"@ransora/shared\",
+                \"compression\",
+                \"express-rate-limit\",
+                \"express\",
+                \"socket.io\",
+                \"pg\",
+                \"@prisma/adapter-pg\",
+                \"./dist/src/generated/prisma/client.js\",
+              ]) {
+                await import(spec);
+              }
+            ")
           '
