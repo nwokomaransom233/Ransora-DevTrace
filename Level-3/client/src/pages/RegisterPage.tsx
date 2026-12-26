@@ -8,6 +8,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { AlertBanner } from '../components/ui/AlertBanner';
+import { BrandIcon } from '../components/ui/BrandIcon';
 import { Button } from '../components/ui/Button';
 import { TextField } from '../components/ui/FormField';
 import { useAuth } from '../context/AuthContext';
@@ -58,9 +59,7 @@ export function RegisterPage() {
     <main className="auth-page">
       <section className="auth-card" aria-label="Create account">
         <div className="auth-brand">
-          <span className="brand-badge" aria-hidden="true">
-            DT
-          </span>
+          <BrandIcon size={44} />
           <div>
             <h1 className="page-header-title">Create your account</h1>
             <p className="page-header-description">

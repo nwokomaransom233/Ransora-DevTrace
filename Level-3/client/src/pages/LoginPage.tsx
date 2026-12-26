@@ -3,6 +3,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 import { AlertBanner } from '../components/ui/AlertBanner';
+import { BrandIcon } from '../components/ui/BrandIcon';
 import { Button } from '../components/ui/Button';
 import { TextField } from '../components/ui/FormField';
 import { useAuth } from '../context/AuthContext';
@@ -50,9 +51,7 @@ export function LoginPage() {
     <main className="auth-page">
       <section className="auth-card" aria-label="Sign in">
         <div className="auth-brand">
-          <span className="brand-badge" aria-hidden="true">
-            DT
-          </span>
+          <BrandIcon size={44} />
           <div>
             <h1 className="page-header-title">Sign in to Ransora DevTrace</h1>
             <p className="page-header-description">

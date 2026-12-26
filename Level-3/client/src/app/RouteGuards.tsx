@@ -3,7 +3,7 @@ import { Link, Navigate, Outlet, useLocation } from 'react-router-dom';
 
 import { AlertBanner } from '../components/ui/AlertBanner';
 import { Card } from '../components/ui/Card';
-import { LoadingState } from '../components/ui/LoadingState';
+import { LoadingOverlay } from '../components/ui/LoadingOverlay';
 import { useAuth } from '../context/AuthContext';
 import { resolveSafeRedirect } from '../lib/navigation';
 
@@ -12,13 +12,7 @@ export function ProtectedRoute() {
   const location = useLocation();
 
   if (status === 'initializing') {
-    return (
-      <main className="auth-page">
-        <div className="auth-card">
-          <LoadingState label="Restoring session..." />
-        </div>
-      </main>
-    );
+    return <LoadingOverlay message="Restoring session..." />;
   }
 
   if (!isAuthenticated) {
@@ -33,13 +27,7 @@ export function GuestOnlyRoute() {
   const location = useLocation();
 
   if (status === 'initializing') {
-    return (
-      <main className="auth-page">
-        <div className="auth-card">
-          <LoadingState label="Checking session..." />
-        </div>
-      </main>
-    );
+    return <LoadingOverlay message="Checking session..." />;
   }
 
   if (isAuthenticated) {

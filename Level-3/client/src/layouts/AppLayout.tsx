@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 
 import { GlobalRoleBadge } from '../components/ui/Badge';
+import { BrandIcon } from '../components/ui/BrandIcon';
 import { Button } from '../components/ui/Button';
 import { useAuth } from '../context/AuthContext';
 import { useRealtime, type SocketConnectionStatus } from '../context/RealtimeContext';
@@ -85,9 +86,7 @@ export function AppLayout() {
       >
         <div className="sidebar-header">
           <Link to="/" className="brand-mark">
-            <span className="brand-badge" aria-hidden="true">
-              DT
-            </span>
+            <BrandIcon size={38} />
             <div>
               <p className="brand-title">Ransora DevTrace</p>
               <p className="brand-subtitle">Level 3 Collaboration</p>

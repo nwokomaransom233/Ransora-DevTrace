@@ -572,8 +572,97 @@ textarea.form-control {
   gap: var(--space-2);
 }
 
+/* Deep Black Loading Overlay + Luminous Ring + Multicoloured Particles (Restored from L1 & L2) */
+.loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: grid;
+  place-items: center;
+  background-color: #000000;
+}
+
+.loading-particles-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.loading-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  text-align: center;
+  color: #f8fafc;
+}
+
+.loading-ring-wrap {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 68px;
+  height: 68px;
+}
+
+.loading-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.14);
+  border-top-color: #60a5fa;
+  border-right-color: #34d399;
+  box-shadow: 0 0 24px rgba(56, 189, 248, 0.45);
+  animation: devtrace-spin 0.85s linear infinite;
+}
+
+.loading-ring-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: devtrace-pulse 1.8s ease-in-out infinite;
+}
+
+.loading-label {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: #e2e8f0;
+}
+
+@keyframes devtrace-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes devtrace-pulse {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .spinner {
+  .spinner,
+  .loading-ring,
+  .loading-ring-icon {
     animation: none;
+  }
+
+  .loading-ring {
+    border-color: #60a5fa;
   }
 }
