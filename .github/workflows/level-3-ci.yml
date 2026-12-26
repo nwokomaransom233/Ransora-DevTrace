@@ -145,20 +145,39 @@ jobs:
             test ! -e node_modules/effect
             test ! -e node_modules/mysql2
             test ! -e node_modules/react
+            test ! -e node_modules/react-dom
+            test ! -e node_modules/scheduler
             test ! -e node_modules/socket.io-client
             test ! -e node_modules/typescript
             test -z "$(find shared/dist server/dist client/dist -name "*.map")"
             (cd /app/server && node --input-type=module -e "
-              import { readFileSync } from \"node:fs\";
+              import { readdirSync, readFileSync, lstatSync } from \"node:fs\";
+              import path from \"node:path\";
               const expected = {
                 \"/app/node_modules/compression/package.json\": \"1.8.2\",
                 \"/app/node_modules/express-rate-limit/package.json\": \"8.7.6\",
                 \"/app/node_modules/ip-address/package.json\": \"10.7.8\",
+                \"/app/node_modules/destroy/package.json\": \"1.2.0\",
               };
               for (const [p, v] of Object.entries(expected)) {
                 const actual = JSON.parse(readFileSync(p, \"utf8\")).version;
                 if (actual !== v) throw new Error(p + \" expected \" + v + \", got \" + actual);
               }
+              let externalCount = 0;
+              function countPkgs(dir) {
+                for (const entry of readdirSync(dir)) {
+                  if (entry === \".bin\") continue;
+                  const full = path.join(dir, entry);
+                  const st = lstatSync(full);
+                  if (st.isSymbolicLink() || !st.isDirectory()) continue;
+                  if (entry.startsWith(\"@\")) { countPkgs(full); continue; }
+                  externalCount += 1;
+                  const nested = path.join(full, \"node_modules\");
+                  try { if (lstatSync(nested).isDirectory()) countPkgs(nested); } catch {}
+                }
+              }
+              countPkgs(\"/app/node_modules\");
+              console.log(\"RUNTIME_EXTERNAL_PACKAGE_COUNT=\" + externalCount);
               for (const spec of [
                 \"@ransora/shared\",
                 \"compression\",

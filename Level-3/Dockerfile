@@ -38,6 +38,10 @@ RUN npm ci --omit=dev --omit=optional --omit=peer \
       --workspace=@ransora/server \
       --include-workspace-root=false \
       --ignore-scripts \
+    # npm 10 traverses @prisma/client -> prisma -> @prisma/studio-core peer edges before omitting
+    # devOptional packages; remove the 3 leaked React peer packages whose flag was cleared by @ransora/client.
+    && rm -rf /app/node_modules/react /app/node_modules/react-dom /app/node_modules/scheduler \
+    && find /app/node_modules -maxdepth 1 -type d -empty -name '@*' -delete \
     && npm cache clean --force
 
 COPY --from=builder /app/shared/dist ./shared/dist
@@ -51,13 +55,13 @@ RUN set -eu; \
     assert_absent() { if [ -e "$1" ]; then echo "FAIL: expected absent: $1" >&2; fail=1; else echo "OK: absent $1"; fi; }; \
     assert_file() { if [ ! -f "$1" ]; then echo "FAIL: missing file: $1" >&2; fail=1; else echo "OK: file $1"; fi; }; \
     assert_dir() { if [ ! -d "$1" ]; then echo "FAIL: missing dir: $1" >&2; fail=1; else echo "OK: dir $1"; fi; }; \
-    echo "INFO: top-level /app/node_modules entries:"; \
-    ls -1 /app/node_modules; \
     assert_absent /app/node_modules/prisma; \
     assert_absent /app/node_modules/@prisma/config; \
     assert_absent /app/node_modules/effect; \
     assert_absent /app/node_modules/mysql2; \
     assert_absent /app/node_modules/react; \
+    assert_absent /app/node_modules/react-dom; \
+    assert_absent /app/node_modules/scheduler; \
     assert_absent /app/node_modules/socket.io-client; \
     assert_absent /app/node_modules/typescript; \
     assert_file /app/tsconfig.base.json; \
