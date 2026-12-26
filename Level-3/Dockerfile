@@ -46,30 +46,41 @@ COPY --from=builder /app/server/db/migrations ./server/db/migrations
 COPY --from=builder /app/client/dist ./client/dist
 
 # Fail-fast build-time assertions verifying minimized runtime contents and resolvability
-RUN set -eu \
-    && test ! -e /app/node_modules/prisma \
-    && test ! -e /app/node_modules/@prisma/config \
-    && test ! -e /app/node_modules/effect \
-    && test ! -e /app/node_modules/mysql2 \
-    && test ! -e /app/node_modules/react \
-    && test ! -e /app/node_modules/socket.io-client \
-    && test ! -e /app/node_modules/typescript \
-    && test -f /app/tsconfig.base.json \
-    && test -f /app/server/dist/src/server.js \
-    && test -f /app/server/dist/db/migrate.js \
-    && test -f /app/server/dist/src/generated/prisma/client.js \
-    && test -d /app/server/dist/src/generated/prisma/internal \
-    && test -d /app/server/dist/src/generated/prisma/models \
-    && test -f /app/node_modules/@prisma/client/runtime/query_compiler_fast_bg.postgresql.mjs \
-    && test -f /app/node_modules/@prisma/client/runtime/query_compiler_fast_bg.postgresql.wasm-base64.mjs \
-    && test -f /app/server/db/migrations/001_create_users.sql \
-    && test -f /app/server/db/migrations/002_create_refresh_tokens.sql \
-    && test -f /app/server/db/migrations/003_create_projects_and_members.sql \
-    && test -f /app/server/db/migrations/004_create_tasks.sql \
-    && test -f /app/server/db/migrations/005_create_notifications.sql \
-    && test -f /app/server/db/migrations/006_add_super_admin_role.sql \
-    && test -f /app/client/dist/index.html \
-    && (cd /app/server && node --input-type=module -e "for (const pkg of ['@prisma/client', '@prisma/client/runtime/client', '@prisma/adapter-pg', 'pg', 'express', 'socket.io', 'compression', 'express-rate-limit', '@ransora/shared']) { import.meta.resolve(pkg); }")
+RUN set -eu; \
+    fail=0; \
+    assert_absent() { if [ -e "$1" ]; then echo "FAIL: expected absent: $1" >&2; fail=1; else echo "OK: absent $1"; fi; }; \
+    assert_file() { if [ ! -f "$1" ]; then echo "FAIL: missing file: $1" >&2; fail=1; else echo "OK: file $1"; fi; }; \
+    assert_dir() { if [ ! -d "$1" ]; then echo "FAIL: missing dir: $1" >&2; fail=1; else echo "OK: dir $1"; fi; }; \
+    echo "INFO: top-level /app/node_modules entries:"; \
+    ls -1 /app/node_modules; \
+    assert_absent /app/node_modules/prisma; \
+    assert_absent /app/node_modules/@prisma/config; \
+    assert_absent /app/node_modules/effect; \
+    assert_absent /app/node_modules/mysql2; \
+    assert_absent /app/node_modules/react; \
+    assert_absent /app/node_modules/socket.io-client; \
+    assert_absent /app/node_modules/typescript; \
+    assert_file /app/tsconfig.base.json; \
+    assert_file /app/server/dist/src/server.js; \
+    assert_file /app/server/dist/db/migrate.js; \
+    assert_file /app/server/dist/src/generated/prisma/client.js; \
+    assert_dir /app/server/dist/src/generated/prisma/internal; \
+    assert_dir /app/server/dist/src/generated/prisma/models; \
+    assert_file /app/node_modules/@prisma/client/runtime/query_compiler_fast_bg.postgresql.mjs; \
+    assert_file /app/node_modules/@prisma/client/runtime/query_compiler_fast_bg.postgresql.wasm-base64.mjs; \
+    assert_file /app/server/db/migrations/001_create_users.sql; \
+    assert_file /app/server/db/migrations/002_create_refresh_tokens.sql; \
+    assert_file /app/server/db/migrations/003_create_projects_and_members.sql; \
+    assert_file /app/server/db/migrations/004_create_tasks.sql; \
+    assert_file /app/server/db/migrations/005_create_notifications.sql; \
+    assert_file /app/server/db/migrations/006_add_super_admin_role.sql; \
+    assert_file /app/client/dist/index.html; \
+    if (cd /app/server && node --input-type=module -e "for (const pkg of ['@prisma/client', '@prisma/client/runtime/client', '@prisma/adapter-pg', 'pg', 'express', 'socket.io', 'compression', 'express-rate-limit', '@ransora/shared']) { import.meta.resolve(pkg); }"); then \
+      echo "OK: ESM import.meta.resolve passed"; \
+    else \
+      echo "FAIL: ESM import.meta.resolve failed" >&2; fail=1; \
+    fi; \
+    exit "$fail"
 
 USER node
 
