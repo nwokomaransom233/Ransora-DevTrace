@@ -3,6 +3,7 @@
 - **Developer:** Nwokoma Ransom Chidubem
 - **Organisation:** Codveda Technologies — Full-Stack Development Internship
 - **Active Production Candidate:** [`Level-3/`](Level-3/README.md) (Full-Stack Collaboration & Real-Time Platform)
+- **Live Demo (Level 3):** [https://ransora-devtrace.onrender.com](https://ransora-devtrace.onrender.com) _(Render Free + Neon Free PostgreSQL 17; free instances spin down when idle and may take ~50s to wake on first visit)_
 - **Central Executable CI Workflow:** [`.github/workflows/level-3-ci.yml`](.github/workflows/level-3-ci.yml)
 
 ---
@@ -52,7 +53,7 @@ The active application in [`Level-3/`](Level-3/README.md) uses a **single-origin
 - **Frontend SPA (`Level-3/client/`):** React 19 + Vite 6 single-page application consuming the REST API and real-time `user:<id>` notification stream via an in-memory access token and single-flight cookie refresh flow.
 - **Database Isolation:** Authoritative DDL lives strictly in `Level-3/server/db/migrations/` (transactional runner verified with SHA-256 checksums and session-level `pg_advisory_lock`). Development (`ransora_devtrace_l3`) and test (`ransora_devtrace_l3_test`) databases are strictly isolated from Level 2 (`ransora_devtrace`, `ransora_devtrace_test`) and Level 1 (`ransora_devtrace_lite`).
 
-> **Status Transparency:** Level 3 has been verified locally across formatting, ESLint, TypeScript, production builds, schema verification, and `106` automated tests (`92` Node tests + `14` Vitest tests) in the standalone repository prior to import. Inside this consolidated monorepo, [`.github/workflows/level-3-ci.yml`](.github/workflows/level-3-ci.yml) is configured for hosted verification once pushed to GitHub; **live cloud / Render production deployment has not yet been performed.**
+> **Live Status:** Level 3 is deployed live at **[https://ransora-devtrace.onrender.com](https://ransora-devtrace.onrender.com)** (Render Free Docker Web Service + Neon Free PostgreSQL 17, Frankfurt) on commit `ce0da85` (deploy `dep-dcogbu8ae00c73epdvbg`). Hosted GitHub Actions workflow [`.github/workflows/level-3-ci.yml`](.github/workflows/level-3-ci.yml) passed both jobs in run [`51980686707`](https://github.com/nwokomaransom233/Ransora-DevTrace/actions/runs/51980686707) (formatting, Prisma validation, ESLint, TypeScript, production builds, SQL migrations `001`–`006`, schema verification, automated tests, and non-root Docker production image checks). Render Free instances spin down after inactivity, so the first visit after idle may take ~50 seconds to wake.
 
 ---
 

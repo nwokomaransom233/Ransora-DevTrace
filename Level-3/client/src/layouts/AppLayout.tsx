@@ -61,6 +61,8 @@ export function AppLayout() {
 
   const apiBadge = getApiBadgeMeta(apiHealth);
   const socketBadge = getSocketBadgeMeta(socketStatus);
+  const showApiBadge = apiHealth === 'degraded' || apiHealth === 'offline';
+  const showSocketBadge = socketStatus === 'reconnecting' || socketStatus === 'error';
   const canViewAdmin = user?.role === 'super_admin' || user?.role === 'admin';
 
   const handleLogout = async () => {
@@ -219,15 +221,19 @@ export function AppLayout() {
           </div>
 
           <div className="topbar-right">
-            <span className={`status-pill ${apiBadge.className}`.trim()}>
-              <span className="status-dot" aria-hidden="true" />
-              <span>{apiBadge.label}</span>
-            </span>
+            {showApiBadge ? (
+              <span className={`status-pill ${apiBadge.className}`.trim()}>
+                <span className="status-dot" aria-hidden="true" />
+                <span>{apiBadge.label}</span>
+              </span>
+            ) : null}
 
-            <span className={`status-pill ${socketBadge.className}`.trim()}>
-              <span className="status-dot" aria-hidden="true" />
-              <span>{socketBadge.label}</span>
-            </span>
+            {showSocketBadge ? (
+              <span className={`status-pill ${socketBadge.className}`.trim()}>
+                <span className="status-dot" aria-hidden="true" />
+                <span>{socketBadge.label}</span>
+              </span>
+            ) : null}
 
             <Link to="/notifications" className="btn btn-secondary btn-sm">
               Inbox ({unreadCount})
