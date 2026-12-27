@@ -53,11 +53,31 @@ The active application in [`Level-3/`](Level-3/README.md) uses a **single-origin
 - **Frontend SPA (`Level-3/client/`):** React 19 + Vite 6 single-page application consuming the REST API and real-time `user:<id>` notification stream via an in-memory access token and single-flight cookie refresh flow.
 - **Database Isolation:** Authoritative DDL lives strictly in `Level-3/server/db/migrations/` (transactional runner verified with SHA-256 checksums and session-level `pg_advisory_lock`). Development (`ransora_devtrace_l3`) and test (`ransora_devtrace_l3_test`) databases are strictly isolated from Level 2 (`ransora_devtrace`, `ransora_devtrace_test`) and Level 1 (`ransora_devtrace_lite`).
 
-> **Live Status:** Level 3 is deployed live at **[https://ransora-devtrace.onrender.com](https://ransora-devtrace.onrender.com)** (Render Free Docker Web Service + Neon Free PostgreSQL 17, Frankfurt) on commit `ce0da85` (deploy `dep-dcogbu8ae00c73epdvbg`). Hosted GitHub Actions workflow [`.github/workflows/level-3-ci.yml`](.github/workflows/level-3-ci.yml) passed both jobs in run [`51980686707`](https://github.com/nwokomaransom233/Ransora-DevTrace/actions/runs/51980686707) (formatting, Prisma validation, ESLint, TypeScript, production builds, SQL migrations `001`–`006`, schema verification, automated tests, and non-root Docker production image checks). Render Free instances spin down after inactivity, so the first visit after idle may take ~50 seconds to wake.
+> **Live Status:** Level 3 is deployed live at **[https://ransora-devtrace.onrender.com](https://ransora-devtrace.onrender.com)** (Render Free Docker Web Service + Neon Free PostgreSQL 17, Frankfurt) on commit `35bf963`. Hosted GitHub Actions workflow [`.github/workflows/level-3-ci.yml`](.github/workflows/level-3-ci.yml) passed both jobs in run [`52116250238`](https://github.com/nwokomaransom233/Ransora-DevTrace/actions/runs/52116250238) (formatting, Prisma validation, ESLint, TypeScript, production builds, SQL migrations `001`–`006`, schema verification, automated tests, and non-root Docker production image checks). Render Free instances spin down after inactivity, so the first visit after idle may take ~50 seconds to wake.
 
 ---
 
-## 5. Repository Navigation
+## 5. Live Production Screenshots (`Level-3/`)
+
+| Sign-In (`01-login.png`) | Dashboard (`02-dashboard.png`) |
+| :--: | :--: |
+| ![Sign-in screen](Level-3/docs/screenshots/01-login.png) | ![Dashboard overview](Level-3/docs/screenshots/02-dashboard.png) |
+
+| Projects Workspace (`03-projects.png`) | Task Board & Full-Text Search (`04-tasks.png`) |
+| :--: | :--: |
+| ![Projects workspace](Level-3/docs/screenshots/03-projects.png) | ![Task Board](Level-3/docs/screenshots/04-tasks.png) |
+
+| Real-Time Notifications (`05-notifications.png`) | Administrator Governance (`06-admin.png`) |
+| :--: | :--: |
+| ![Notifications inbox](Level-3/docs/screenshots/05-notifications.png) | ![Administrator governance](Level-3/docs/screenshots/06-admin.png) |
+
+### Responsive Mobile Dashboard (Scoped `Editor` Role with Live `Inbox (1)` Alert)
+
+![Mobile dashboard](Level-3/docs/screenshots/07-mobile-dashboard.png)
+
+---
+
+## 6. Repository Navigation
 
 | Path                                                                   | Role                                                                                                                  | Maintenance Status                                    |
 | :--------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------- |
@@ -70,7 +90,7 @@ The active application in [`Level-3/`](Level-3/README.md) uses a **single-origin
 
 ---
 
-## 6. Central & Stage Documentation Links
+## 7. Central & Stage Documentation Links
 
 ### Central Monorepo Guides
 

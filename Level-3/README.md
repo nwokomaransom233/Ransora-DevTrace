@@ -91,6 +91,24 @@ For single-origin production serving (`SERVE_CLIENT=true`), Docker packaging, an
 | `npm test`             | Runs all `tests/shared/*.test.ts`, `tests/server/*.test.ts`, and `tests/client/*.test.{ts,tsx}`  |
 | `npm run check`        | Runs `lint`, `format:check`, `typecheck`, `build`, and `test` end-to-end                         |
 
+## Live Production Screenshots
+
+|                     Sign-In                      |                        Dashboard                         |
+| :----------------------------------------------: | :------------------------------------------------------: |
+| ![Sign-in screen](docs/screenshots/01-login.png) | ![Dashboard overview](docs/screenshots/02-dashboard.png) |
+
+|                   Projects Workspace                    |        Task Board & Full-Text Search         |
+| :-----------------------------------------------------: | :------------------------------------------: |
+| ![Projects workspace](docs/screenshots/03-projects.png) | ![Task Board](docs/screenshots/04-tasks.png) |
+
+|                    Real-Time Notifications                    |                  Administrator Governance                  |
+| :-----------------------------------------------------------: | :--------------------------------------------------------: |
+| ![Notifications inbox](docs/screenshots/05-notifications.png) | ![Administrator governance](docs/screenshots/06-admin.png) |
+
+### Responsive Mobile Dashboard (Scoped `Editor` Role with Live `Inbox (1)` Alert)
+
+![Mobile dashboard](docs/screenshots/07-mobile-dashboard.png)
+
 ## Documentation
 
 - [Deployment & Operations Guide](docs/DEPLOYMENT.md)
@@ -104,4 +122,4 @@ For single-origin production serving (`SERVE_CLIENT=true`), Docker packaging, an
 - [Level 1 & Level 2 Technical Handover](docs/LEVEL-1-AND-LEVEL-2-TECHNICAL-HANDOVER.md)
 - [Level 3 Architecture & Phased Implementation Plan](docs/LEVEL-3-ARCHITECTURE-AND-PLAN.md)
 
-_Current Stage: **Live on Render Free + Neon Free PostgreSQL 17** — Deployed at [https://ransora-devtrace.onrender.com](https://ransora-devtrace.onrender.com) from commit `ce0da85` (Render deploy `dep-dcogbu8ae00c73epdvbg`). Hosted GitHub Actions CI [`../.github/workflows/level-3-ci.yml`](../.github/workflows/level-3-ci.yml) passed both `Quality Gates, Migrations, and Tests` and `Docker Production Image Verification` in run [`51980686707`](https://github.com/nwokomaransom233/Ransora-DevTrace/actions/runs/51980686707). SQL migrations `001`–`006` are applied and verified on Neon (`ransora_devtrace_l3`), and a single `super_admin` account is bootstrapped. Note: Render Free spins down after inactivity (~50s cold-start wake-up on the first visit)._
+_Current Stage: **Live on Render Free + Neon Free PostgreSQL 17** — Deployed at [https://ransora-devtrace.onrender.com](https://ransora-devtrace.onrender.com) from commit `35bf963` (Render deploy `dep-dcohf96c6qcc7387tiug`). Hosted GitHub Actions CI [`../.github/workflows/level-3-ci.yml`](../.github/workflows/level-3-ci.yml) passed both `Quality Gates, Migrations, and Tests` and `Docker Production Image Verification` in run [`52116250238`](https://github.com/nwokomaransom233/Ransora-DevTrace/actions/runs/52116250238). SQL migrations `001`–`006` are applied and verified on Neon (`ransora_devtrace_l3`), and a single `super_admin` account is bootstrapped. Note: Render Free spins down after inactivity (~50s cold-start wake-up on the first visit)._
